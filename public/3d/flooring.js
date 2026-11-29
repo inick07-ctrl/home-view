@@ -43,13 +43,13 @@ export const FLOOR_CATALOG = {
   'white-oak-natural': C('white-oak-natural', 'White oak — natural', 'wood', 'lightOak', '#e8d4aa', { s: 5.5, r: 0.62, plank: true }),
   'white-oak-honey': C('white-oak-honey', 'White oak — honey', 'wood', 'lightOak', '#d4a45c', { s: 5.5, r: 0.6, plank: true }),
   'white-oak-gray': C('white-oak-gray', 'White oak — weathered gray', 'wood', 'lightOak', '#c4b8a6', { s: 5.5, r: 0.68, plank: true }),
-  'white-oak-espresso': C('white-oak-espresso', 'White oak — espresso', 'wood', 'walnutPlank', '#4a3728', { s: 5.5, r: 0.58, plank: true }),
+  'white-oak-espresso': C('white-oak-espresso', 'White oak — espresso', 'wood', 'walnutPlank', '#c4a894', { s: 5.5, r: 0.58, plank: true }),
   'white-oak-whitewash': C('white-oak-whitewash', 'White oak — whitewash', 'wood', 'lightOak', '#f2ead8', { s: 5.5, r: 0.7, plank: true }),
-  'red-oak': C('red-oak', 'Red oak', 'wood', 'wood', '#c88858', { s: 5.5, r: 0.64, plank: true }),
+  'red-oak': C('red-oak', 'Red oak', 'wood', 'wood', '#e0b07a', { s: 5.5, r: 0.64, plank: true }),
   'hickory': C('hickory', 'Hickory', 'wood', 'wood', '#c49a62', { s: 5.8, r: 0.66, plank: true, note: 'High contrast grain' }),
   'maple': C('maple', 'Maple', 'wood', 'lightOak', '#f0dcb4', { s: 5.2, r: 0.55, plank: true }),
-  'walnut': C('walnut', 'Walnut', 'wood', 'walnutPlank', '#6b4630', { s: 5.5, r: 0.6, plank: true }),
-  'cherry': C('cherry', 'Cherry', 'wood', 'wood', '#a8623a', { s: 5.4, r: 0.5, plank: true }),
+  'walnut': C('walnut', 'Walnut', 'wood', 'walnutPlank', '#e8d4c0', { s: 5.5, r: 0.6, plank: true }),
+  'cherry': C('cherry', 'Cherry', 'wood', 'wood', '#d49268', { s: 5.4, r: 0.5, plank: true }),
   'ash': C('ash', 'Ash', 'wood', 'lightOak', '#e0d0b0', { s: 5.4, r: 0.64, plank: true }),
 };
 

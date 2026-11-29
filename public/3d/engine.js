@@ -2997,7 +2997,9 @@ function buildModel(model, opts = {}) {
       const thin = !!(o && o.overlay) || Math.min(Math.abs(c - a), Math.abs(d - b)) <= 0.22;
       const mat = thin ? withOffset(getMat(color, o)) : getMat(color, o);
       const m = new THREE.Mesh(boxRect(a, b, c, d, h0, h1, MAT[color] ? TEXSCALE[color] : 0), mat);
-      m.castShadow = m.receiveShadow = true; furn.add(m);
+      m.castShadow = m.receiveShadow = true;
+      if (m.userData.story == null) m.userData.story = (hasFloor2(M) && ((h0 + h1) / 2) >= floor2Z(M) - 1) ? 2 : 1;
+      furn.add(m);
       if (o.solid) solids.push([Wx(a), Wz(b), Wx(c), Wz(d), h0, h1]);
       if (o.roof) m.userData.roofPart = true; // shown/hidden with the Roof toggle (gable timbers, chimneys, vault beams)
       return m;
@@ -4900,7 +4902,18 @@ function modelAreas(M) {
   if (M?.areas && typeof M.areas.heated === 'number') {
     const sub = { heated: 0, garage: 0, porch: 0 };
     for (const d of deletedRooms) sub[d.cat] = (sub[d.cat] || 0) + (d.area || 0);
-    return { heated: Math.max(0, M.areas.heated - sub.heated), garage: Math.max(0, (M.areas.garage || 0) - sub.garage), porch: Math.max(0, (M.areas.porch || 0) - sub.porch) };
+    const out = { heated: Math.max(0, M.areas.heated - sub.heated), garage: Math.max(0, (M.areas.garage || 0) - sub.garage), porch: Math.max(0, (M.areas.porch || 0) - sub.porch) };
+    if (hasFloor2(M)) {
+      for (const r of roomsOnStory(M.rooms || [], 2)) {
+        const o = r[7] || {}, type = r[2], nm = (r[0] || '').toLowerCase();
+        if (r[3] == null || r[6] == null) continue;
+        const area = Math.abs((r[5] - r[3]) * (r[6] - r[4]));
+        if (o.outside || type === 'porch' || type === 'terrace') out.porch += area;
+        else if (/\bbay\b|garage|shop garage|\bshop\b/.test(nm)) out.garage += area;
+        else out.heated += area;
+      }
+    }
+    return out;
   }
   let heated = 0, garage = 0, porch = 0;
   for (const r of (M?.rooms || [])) {
@@ -4942,8 +4955,17 @@ function loop() {
   updateNorth();
   if (labelsOn && labels) for (const o of labels.children) {
     const wp = o.getWorldPosition(new THREE.Vector3());
-    const show = mode !== 'walk' || Math.hypot(wp.x - camera.position.x, wp.z - camera.position.z) < 16;
-    o.visible = show;
+    const near = mode !== 'walk' || Math.hypot(wp.x - camera.position.x, wp.z - camera.position.z) < 16;
+    let layer = true;
+    if (hasFloor2(M)) {
+      const st = o.userData && o.userData.story;
+      if (currentLevel === 'floor1') layer = st !== 2;
+      else if (currentLevel === 'floor2') layer = st === 2;
+    } else if (currentLevel && currentLevel !== 'main' && currentLevel !== 'whole') {
+      const lv = o.userData && o.userData.level;
+      layer = !lv || lv === currentLevel;
+    }
+    o.visible = near && layer;
   }
   if (fires.length) {
     const t = performance.now() / 1000;
