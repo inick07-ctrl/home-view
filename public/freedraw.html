@@ -36,6 +36,47 @@
             <button type="button" data-tool="erase" title="Tap a line or label to erase it">🧽 Erase</button>
           </div>
           <div class="labels" id="labelPick" hidden></div>
+          <div class="open-opts" id="openPick" hidden>
+            <div id="doorOpts">
+              <label>Door type
+                <select id="fdDoorStyle">
+                  <option value="hinged">Hinged (swing)</option>
+                  <option value="sliding">Sliding patio</option>
+                  <option value="pocket">Pocket slider</option>
+                  <option value="barn">Barn slider</option>
+                </select>
+              </label>
+              <label>Width
+                <select id="fdDoorWidth">
+                  <option value="3">3′</option>
+                  <option value="6">6′</option>
+                  <option value="8" selected>8′</option>
+                  <option value="10">10′</option>
+                  <option value="12">12′</option>
+                </select>
+              </label>
+              <label>Panels
+                <select id="fdDoorPanels">
+                  <option value="2" selected>2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                </select>
+              </label>
+            </div>
+            <div id="winOpts">
+              <label>Window size
+                <select id="fdWinPreset">
+                  <option value="2x3">24″ × 36″</option>
+                  <option value="3x4" selected>36″ × 48″</option>
+                  <option value="4x5">48″ × 60″</option>
+                  <option value="6x4">72″ × 48″ picture</option>
+                </select>
+              </label>
+              <label>Sill height (ft)
+                <input id="fdWinSill" type="number" min="0" max="7" step="0.25" value="3">
+              </label>
+            </div>
+          </div>
           <div class="row tight">
             <button type="button" class="btn small" id="undo">Undo</button>
             <button type="button" class="btn small" id="redo">Redo</button>

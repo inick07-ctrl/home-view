@@ -13,7 +13,7 @@ import { mountPlanExport, setPlan2d, openExportDialog, exportPlansPdf, buildPlan
 import { installRenderQuality, isCoarseDevice, readQualityMode, writeQualityMode, startingLevel } from './render-quality.js';
 import { parseFacing, facingBearing, modelAzimuthForCompass, solarPosition, solarHourFromSlider, sliderFromSolarHour, formatSolarHour, seasonDate, sunArcSamples, seasonLabel, resolveObserver, DAYLIGHT_END, DEFAULT_FACING, SEASONS, isoDate, parseISODate } from './sun-path.js';
 import { FLOOR_CATALOG, resolveFloorId, floorRotDeg, floorMaterial, floorScale, clearFloorMaterialCache } from './flooring.js';
-import { SLAB, VIEW, storyHeight, floor2Z, roomStory, roomZ, wallStory, wallZ, itemStory, hasFloor2, roomsOnStory, segsOnStory, tagWall, addSecondFloor, removeSecondFloor, roomAtStory, storyFromZ, GHOST_OPACITY } from './story.js';
+import { SLAB, VIEW, storyHeight, floor2Z, roomStory, roomZ, wallStory, wallZ, wallOpts, itemStory, hasFloor2, roomsOnStory, segsOnStory, tagWall, addSecondFloor, removeSecondFloor, roomAtStory, storyFromZ, GHOST_OPACITY } from './story.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('c');
@@ -1332,7 +1332,17 @@ function highlightSel(sel) {
     if (!w) return;
     const t = sel.hover ? 0.18 : 0.28;
     const h = sel.hover ? 3.2 : 4.2;
-    addBox(w[0] - t, w[1] - t, w[2] + t, w[3] + t, 0, h, sel.hover ? hlEdge : hlMat);
+    const z0 = wallZ(w, M);
+    addBox(w[0] - t, w[1] - t, w[2] + t, w[3] + t, z0, z0 + h, sel.hover ? hlEdge : hlMat);
+  } else if (sel.kind === 'window') {
+    const w = (M.walls.win || [])[sel.index];
+    if (!w) return;
+    const t = 0.22;
+    const sill = (w[4] ?? 3), head = (w[5] ?? 7);
+    const z0 = wallZ(w, M);
+    addBox(w[0] - t, w[1] - t, w[2] + t, w[3] + t, z0 + sill - 0.08, z0 + head + 0.08);
+  } else if (sel.kind === 'box') {
+    addBox(sel.x0, sel.y0, sel.x1, sel.y1, sel.h0 ?? 0, sel.h1 ?? 4, sel.mat === 'edge' ? hlEdge : hlMat);
   }
 }
 function roomIsShellOut(r) {
@@ -2188,8 +2198,10 @@ function doorList() {
   return (M?.walls?.door || []).map((d, i) => {
     const info = doorInfo(d);
     const near = roomAtPt(info.cx + (info.horiz ? 0 : 1.2), info.cy + (info.horiz ? 1.2 : 0)) || roomAtPt(info.cx - (info.horiz ? 0 : 1.2), info.cy - (info.horiz ? 1.2 : 0));
-    const hinged = !info.garage && info.width >= 1.6 && info.top >= 6 && info.width <= (info.ext ? 7.2 : 6.2);
-    return { index: i, kind: info.kind, width: info.width, height: info.top, openingTop: doorOpeningTop(d), removed: info.noLeaf, color: info.color || null, room: near ? near[0] : '', hasLeaf: info.garage || hinged };
+    const style = info.style || (info.garage ? 'garage' : 'hinged');
+    const slider = !!info.style;
+    const hinged = !info.garage && !slider && info.width >= 1.6 && info.top >= 6 && info.width <= (info.ext ? 7.2 : 6.2);
+    return { index: i, kind: info.kind, style, panels: info.panels || (slider ? sliderPanelCount(d) : null), width: info.width, height: info.top, openingTop: doorOpeningTop(d), removed: info.noLeaf, color: info.color || null, room: near ? near[0] : '', hasLeaf: info.garage || slider || hinged, slider };
   });
 }
 // ---------- colours & finishes (live: re-tints materials / vertex colours; no model rebuild) ----------
@@ -2514,6 +2526,400 @@ function addDoorwayOp(kind, index) {
   M.walls.door.push(door);
   rebuildPlan();
 }
+function isSliderDoor(r) {
+  const o = doorOpts(r);
+  return !!(o.slider || o.style === 'sliding' || o.style === 'pocket' || o.style === 'barn');
+}
+function sliderStyleOf(r) {
+  const o = doorOpts(r);
+  if (o.style === 'pocket' || o.style === 'barn' || o.style === 'sliding') return o.style;
+  return o.slider ? 'sliding' : null;
+}
+function sliderPanelCount(r) {
+  const n = +doorOpts(r).panels;
+  if (n >= 2 && n <= 4) return Math.round(n);
+  const w = doorInfo(r).width;
+  return w >= 11 ? 4 : w >= 8.5 ? 3 : 2;
+}
+
+const WIN_GAP = 0.5;
+const WIN_PRESETS = [
+  { id: '24x36', w: 2, h: 3, label: '24″ × 36″' },
+  { id: '36x48', w: 3, h: 4, label: '36″ × 48″' },
+  { id: '48x60', w: 4, h: 5, label: '48″ × 60″' },
+  { id: '72x48', w: 6, h: 4, label: '72″ × 48″ picture' },
+];
+const SLIDER_WIDTHS = [6, 8, 10, 12];
+
+function copyWallTail(src, dest) {
+  for (let i = 4; i < src.length; i++) {
+    const v = src[i];
+    dest[i] = (v && typeof v === 'object' && !Array.isArray(v)) ? { ...v } : v;
+  }
+  return dest;
+}
+function mkAlongSeg(horiz, perp0, perp1, a, b, tmpl) {
+  const rec = horiz ? [a, perp0, b, perp1] : [perp0, a, perp1, b];
+  if (tmpl) copyWallTail(tmpl, rec);
+  return rec;
+}
+function hostKindOfOpening(rec) {
+  const opt = wallOpts(rec);
+  if (opt.host === 'int' || rec[6] === 0) return 'int';
+  if (opt.host === 'ext' || rec[6] === 1) return 'ext';
+  // windows: r[6] is wall height, not ext flag — infer from nearby walls
+  const horiz = (rec[2] - rec[0]) >= (rec[3] - rec[1]);
+  const perp = wallPerp(rec, horiz);
+  const mid = ((horiz ? rec[0] + rec[2] : rec[1] + rec[3]) ) / 2;
+  const story = wallStory(rec);
+  for (const k of ['ext', 'int']) {
+    for (const w of (M.walls[k] || [])) {
+      if (wallStory(w) !== story) continue;
+      if (!onFacadeLine(w, horiz, perp, 0.45)) continue;
+      return k;
+    }
+  }
+  return 'ext';
+}
+
+function openingUsableSpan(horiz, perp, origin, ignore = {}, story = 1, gap = WIN_GAP) {
+  const tol = 0.35;
+  const segs = [];
+  const on = (w) => onFacadeLine(w, horiz, perp, tol) && wallStory(w) === story;
+  for (const k of ['ext', 'int']) {
+    for (const w of (M.walls[k] || [])) if (on(w)) segs.push({ a: along0Of(w, horiz), b: along1Of(w, horiz), kind: 'wall', rec: w, host: k });
+  }
+  (M.walls.door || []).forEach((w, j) => { if (on(w)) segs.push({ a: along0Of(w, horiz), b: along1Of(w, horiz), kind: 'door', j }); });
+  (M.walls.win || []).forEach((w, j) => { if (on(w)) segs.push({ a: along0Of(w, horiz), b: along1Of(w, horiz), kind: 'win', j }); });
+  const ignoreOf = (s) => (s.kind === 'win' && s.j === ignore.win) || (s.kind === 'door' && s.j === ignore.door);
+  const me = segs.find(ignoreOf);
+  let lo = origin, hi = origin, host = me ? null : segs.find((s) => s.kind === 'wall' && s.a <= origin + 0.08 && s.b >= origin - 0.08);
+  if (me) { lo = me.a; hi = me.b; host = segs.find((s) => s.kind === 'wall') || host; }
+  else if (host) { lo = host.a; hi = host.b; }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const s of segs) {
+      if (s.kind !== 'wall') continue;
+      if (s.b > lo - 0.16 && s.a < lo + 0.16 && s.a < lo - 0.01) { lo = s.a; changed = true; }
+      if (s.a < hi + 0.16 && s.b > hi - 0.16 && s.b > hi + 0.01) { hi = s.b; changed = true; }
+    }
+  }
+  const bodyA = me ? me.a : origin, bodyB = me ? me.b : origin;
+  for (const s of segs) {
+    if (s.kind === 'wall' || ignoreOf(s)) continue;
+    if (s.b <= bodyA + 0.05) lo = Math.max(lo, s.b + gap);
+    if (s.a >= bodyB - 0.05) hi = Math.min(hi, s.a - gap);
+    if (s.a < bodyB - 0.05 && s.b > bodyA + 0.05 && !ignoreOf(s)) {
+      // overlaps the body of a *different* opening — span is unusable there
+    }
+  }
+  // T-junctions / corners
+  const inward = 0;
+  try {
+    const stops = (typeof facadeTeeStops === 'function') ? facadeTeeStops(horiz, perp, inward) : [];
+    for (const s of stops) {
+      if (s.b - s.a < 0.12) continue;
+      if (s.b <= bodyA + 0.08) lo = Math.max(lo, s.b + gap);
+      if (s.a >= bodyB - 0.08) hi = Math.min(hi, s.a - gap);
+    }
+  } catch {}
+  // inset gap from the grown wall ends (corners)
+  lo += gap; hi -= gap;
+  const hostKind = (host && host.host) || (segs.find((s) => s.kind === 'wall') || {}).host || 'ext';
+  const tmpl = (host && host.rec) || segs.find((s) => s.kind === 'wall')?.rec || null;
+  return { lo, hi, horiz, perp, hostKind, tmpl, a0: me ? me.a : origin, b0: me ? me.b : origin };
+}
+
+function punchWallsForOpening(horiz, perp, a, b, hostKind, story) {
+  const list = M.walls[hostKind] || [];
+  const next = [];
+  for (const w of list) {
+    if (wallStory(w) !== story || !onFacadeLine(w, horiz, perp, 0.4)) { next.push(w); continue; }
+    const s = along0Of(w, horiz), e = along1Of(w, horiz);
+    if (e <= a + 0.02 || s >= b - 0.02) { next.push(w); continue; }
+    const p0 = horiz ? w[1] : w[0], p1 = horiz ? w[3] : w[2];
+    if (s < a - 0.02) next.push(mkAlongSeg(horiz, p0, p1, s, a, w));
+    if (e > b + 0.02) next.push(mkAlongSeg(horiz, p0, p1, b, e, w));
+  }
+  M.walls[hostKind] = next;
+}
+
+function fillOpeningWithWall(rec, hostKind, openingKind) {
+  const horiz = (rec[2] - rec[0]) >= (rec[3] - rec[1]);
+  const seg = horiz
+    ? [Math.min(rec[0], rec[2]), rec[1], Math.max(rec[0], rec[2]), rec[3]]
+    : [rec[0], Math.min(rec[1], rec[3]), rec[2], Math.max(rec[1], rec[3])];
+  // doors: [x0,y0,x1,y1,top,wallH,ext,opts]; windows: [x0,y0,x1,y1,sill,head,wallH,opts]
+  const winLike = openingKind === 'win' || (typeof rec[6] === 'number' && rec[6] > 2);
+  const h = winLike
+    ? (typeof rec[6] === 'number' && rec[6] > 2 ? rec[6] : (M.wallH || 9))
+    : (typeof rec[5] === 'number' && rec[5] > 2 ? rec[5] : (M.wallH || 9));
+  if (h) seg[4] = h;
+  const opts = wallOpts(rec);
+  if (opts && (opts.story || opts.z || opts.level)) {
+    const o = {};
+    if (opts.story) o.story = opts.story;
+    if (opts.level != null) o.level = opts.level;
+    if (opts.z != null) o.z = opts.z;
+    seg.push(o);
+  }
+  M.walls[hostKind] = M.walls[hostKind] || [];
+  M.walls[hostKind].push(seg);
+}
+
+function windowHitsDecor(horiz, a, b, perp, story) {
+  const items = (typeof currentItems !== 'undefined' && currentItems) || [];
+  for (const it of items) {
+    if (!it || !isWallHungType(it.type)) continue;
+    if (itemStory(it, M) !== story) continue;
+    const r = itemRect(it);
+    const lo = horiz ? r[0] : r[1], hi = horiz ? r[2] : r[3];
+    const mid = horiz ? (r[1] + r[3]) / 2 : (r[0] + r[2]) / 2;
+    if (Math.abs(mid - perp) > 1.25) continue;
+    if (Math.min(b, hi) - Math.max(a, lo) > 0.25) return it;
+  }
+  return null;
+}
+
+function validateOpeningSpan(span, width, center) {
+  if (!span || !(span.hi - span.lo >= width - 0.02)) {
+    const avail = span ? Math.max(0, span.hi - span.lo) : 0;
+    return { ok: false, why: 'not enough clear wall (only ' + fmtFtIn(avail) + ' after spacing)' };
+  }
+  let c = center;
+  const half = width / 2;
+  if (c - half < span.lo) c = span.lo + half;
+  if (c + half > span.hi) c = span.hi - half;
+  if (c - half < span.lo - 0.02 || c + half > span.hi + 0.02) {
+    return { ok: false, why: 'not enough clear wall (only ' + fmtFtIn(Math.max(0, span.hi - span.lo)) + ' after spacing)' };
+  }
+  return { ok: true, a: c - half, b: c + half, c };
+}
+
+function addWindowOp(kind, index, opts = {}) {
+  const w = (M.walls[kind] || [])[index];
+  if (!w) return { ok: false, why: 'pick a wall' };
+  const horiz = (w[2] - w[0]) >= (w[3] - w[1]);
+  const perp = wallPerp(w, horiz);
+  const story = wallStory(w);
+  const origin = opts.along != null ? +opts.along : (horiz ? (w[0] + w[2]) / 2 : (w[1] + w[3]) / 2);
+  const width = Math.max(1.2, Math.min(12, opts.width != null ? +opts.width : 3));
+  const height = Math.max(1.2, Math.min(8, opts.height != null ? +opts.height : 4));
+  const sill = Math.max(0, Math.min(7, opts.sill != null ? +opts.sill : 3));
+  const head = sill + height;
+  const wallH = (typeof w[4] === 'number' && w[4] > 2) ? w[4] : (M.wallH || 9);
+  if (head > wallH - 0.15) return { ok: false, why: 'the window is taller than this wall (leave a header above the glass)' };
+  const span = openingUsableSpan(horiz, perp, origin, {}, story);
+  const fit = validateOpeningSpan(span, width, origin);
+  if (!fit.ok) return fit;
+  const hit = windowHitsDecor(horiz, fit.a, fit.b, perp, story);
+  if (hit) return { ok: false, why: 'a ' + (hit.type || 'wall item') + ' is on this wall; move it first' };
+  const p0 = horiz ? w[1] : w[0], p1 = horiz ? w[3] : w[2];
+  punchWallsForOpening(horiz, perp, fit.a, fit.b, kind, story);
+  let rec = mkAlongSeg(horiz, p0, p1, fit.a, fit.b);
+  rec[4] = sill; rec[5] = head; rec[6] = wallH;
+  if (story === 2) rec = tagWall(rec, 2, wallZ(w, M));
+  M.walls.win = M.walls.win || [];
+  M.walls.win.push(rec);
+  const idx = M.walls.win.length - 1;
+  rebuildPlan();
+  return { ok: true, index: idx, width, height, sill };
+}
+
+function removeWindowOp(i) {
+  const rec = (M.walls.win || [])[i];
+  if (!rec) return { ok: false, why: 'no window' };
+  const host = hostKindOfOpening(rec);
+  M.walls.win.splice(i, 1);
+  fillOpeningWithWall(rec, host, 'win');
+  rebuildPlan();
+  return { ok: true };
+}
+
+function placeWindowRecord(i, along, width, sill, height) {
+  const rec = (M.walls.win || [])[i];
+  if (!rec) return { ok: false, why: 'no window' };
+  const horiz = (rec[2] - rec[0]) >= (rec[3] - rec[1]);
+  const perp = wallPerp(rec, horiz);
+  const story = wallStory(rec);
+  const host = hostKindOfOpening(rec);
+  const p0 = horiz ? rec[1] : rec[0], p1 = horiz ? rec[3] : rec[2];
+  const wallH = (typeof rec[6] === 'number' && rec[6] > 2) ? rec[6] : (M.wallH || 9);
+  const w = Math.max(1.2, Math.min(12, width));
+  const h = Math.max(1.2, Math.min(8, height));
+  const s = Math.max(0, Math.min(7, sill));
+  if (s + h > wallH - 0.15) return { ok: false, why: 'the window is taller than this wall (leave a header above the glass)' };
+  const origin = along != null ? +along : (along0Of(rec, horiz) + along1Of(rec, horiz)) / 2;
+  const span = openingUsableSpan(horiz, perp, origin, { win: i }, story);
+  const fit = validateOpeningSpan(span, w, origin);
+  if (!fit.ok) return fit;
+  const hit = windowHitsDecor(horiz, fit.a, fit.b, perp, story);
+  if (hit) return { ok: false, why: 'a ' + (hit.type || 'wall item') + ' is on this wall; move it first' };
+  // fill old hole, punch new hole
+  fillOpeningWithWall(rec, host, 'win');
+  punchWallsForOpening(horiz, perp, fit.a, fit.b, host, story);
+  const next = mkAlongSeg(horiz, p0, p1, fit.a, fit.b, rec);
+  next[4] = s; next[5] = s + h; next[6] = wallH;
+  M.walls.win[i] = next;
+  rebuildPlan();
+  return { ok: true, index: i, width: w, height: h, sill: s, a: fit.a, b: fit.b };
+}
+
+function moveWindowOp(i, along) {
+  const rec = (M.walls.win || [])[i];
+  if (!rec) return { ok: false, why: 'no window' };
+  const horiz = (rec[2] - rec[0]) >= (rec[3] - rec[1]);
+  const width = along1Of(rec, horiz) - along0Of(rec, horiz);
+  const sill = rec[4] ?? 3, head = rec[5] ?? 7;
+  return placeWindowRecord(i, along, width, sill, head - sill);
+}
+function resizeWindowOp(i, opts = {}) {
+  const rec = (M.walls.win || [])[i];
+  if (!rec) return { ok: false, why: 'no window' };
+  const horiz = (rec[2] - rec[0]) >= (rec[3] - rec[1]);
+  const curW = along1Of(rec, horiz) - along0Of(rec, horiz);
+  const center = (along0Of(rec, horiz) + along1Of(rec, horiz)) / 2;
+  const sill = opts.sill != null ? +opts.sill : (rec[4] ?? 3);
+  const height = opts.height != null ? +opts.height : ((rec[5] ?? 7) - (rec[4] ?? 3));
+  const width = opts.width != null ? +opts.width : curW;
+  return placeWindowRecord(i, center, width, sill, height);
+}
+
+function windowList() {
+  return (M?.walls?.win || []).map((r, i) => {
+    const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
+    const width = horiz ? r[2] - r[0] : r[3] - r[1];
+    const sill = r[4] ?? 3, head = r[5] ?? 7;
+    const cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+    const host = hostKindOfOpening(r);
+    const near = roomAtPt(cx + (horiz ? 0 : 1.2), cy + (horiz ? 1.2 : 0)) || roomAtPt(cx - (horiz ? 0 : 1.2), cy - (horiz ? 1.2 : 0));
+    return {
+      index: i, width, sill, head, height: head - sill, horiz, cx, cy,
+      kind: host, story: wallStory(r),
+      room: near ? near[0] : '',
+    };
+  });
+}
+
+function pickWindow(ndc) {
+  if (!camera || !ndc) return null;
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(ndc, camera);
+  if (winsGroup) {
+    const was = winsGroup.visible; winsGroup.visible = true;
+    const hits = rc.intersectObjects(winsGroup.children, true);
+    winsGroup.visible = was;
+    for (const h of hits) {
+      let o = h.object;
+      while (o) {
+        const idx = o.userData && (o.userData.winIndex != null ? o.userData.winIndex : o.userData.winIdx);
+        if (idx != null) return { kind: 'window', index: idx };
+        o = o.parent;
+      }
+    }
+  }
+  if (wallPickGroup) {
+    const hits = rc.intersectObjects(wallPickGroup.children, false).filter((x) => x.object?.userData?.winPick);
+    if (hits[0]) return { kind: 'window', index: hits[0].object.userData.wallIndex };
+  }
+  return null;
+}
+
+function setDoorStyleOp(i, style, opts = {}) {
+  const d = (M.walls.door || [])[i];
+  if (!d) return { ok: false, why: 'no door' };
+  const info = doorInfo(d);
+  if (info.garage) return { ok: false, why: 'garage doors stay overhead' };
+  const next = { ...doorOpts(d) };
+  delete next.noLeaf;
+  if (!style || style === 'hinged') {
+    delete next.style; delete next.slider; delete next.panels;
+  } else {
+    if (!['sliding', 'pocket', 'barn'].includes(style)) return { ok: false, why: 'unknown door type' };
+    next.style = style;
+    const panels = opts.panels != null ? Math.max(2, Math.min(4, +opts.panels)) : undefined;
+    if (panels) next.panels = panels;
+  }
+  // optional width change
+  if (opts.width != null) {
+    const horiz = info.horiz, perp = wallPerp(d, horiz);
+    const story = wallStory(d);
+    const width = Math.max(2.5, Math.min(14, +opts.width));
+    const origin = (along0Of(d, horiz) + along1Of(d, horiz)) / 2;
+    const span = openingUsableSpan(horiz, perp, origin, { door: i }, story, 0.4);
+    const fit = validateOpeningSpan(span, width, origin);
+    if (!fit.ok) return fit;
+    const host = info.ext ? 'ext' : 'int';
+    const p0 = horiz ? d[1] : d[0], p1 = horiz ? d[3] : d[2];
+    fillOpeningWithWall(d, host, 'door');
+    punchWallsForOpening(horiz, perp, fit.a, fit.b, host, story);
+    const rec = mkAlongSeg(horiz, p0, p1, fit.a, fit.b, d);
+    rec[4] = d[4] ?? 7;
+    rec[5] = d[5] ?? null;
+    rec[6] = info.ext ? 1 : 0;
+    rec[7] = next;
+    M.walls.door[i] = rec;
+  } else {
+    d[7] = next;
+  }
+  rebuildPlan();
+  return { ok: true, index: i, style: style || 'hinged' };
+}
+
+function addDoorOp(kind, index, opts = {}) {
+  const w = (M.walls[kind] || [])[index];
+  if (!w) return { ok: false, why: 'pick a wall' };
+  const style = opts.style || 'hinged';
+  const horiz = (w[2] - w[0]) >= (w[3] - w[1]);
+  const perp = wallPerp(w, horiz);
+  const story = wallStory(w);
+  const origin = opts.along != null ? +opts.along : (horiz ? (w[0] + w[2]) / 2 : (w[1] + w[3]) / 2);
+  const slider = style === 'sliding' || style === 'pocket' || style === 'barn';
+  const width = Math.max(2.5, Math.min(14, opts.width != null ? +opts.width : (slider ? 8 : 3)));
+  const top = opts.top != null ? +opts.top : (slider ? 8 : 7);
+  const span = openingUsableSpan(horiz, perp, origin, {}, story, 0.4);
+  const fit = validateOpeningSpan(span, width, origin);
+  if (!fit.ok) return fit;
+  const p0 = horiz ? w[1] : w[0], p1 = horiz ? w[3] : w[2];
+  const wallH = (typeof w[4] === 'number' && w[4] > 2) ? w[4] : (M.wallH || 9);
+  punchWallsForOpening(horiz, perp, fit.a, fit.b, kind, story);
+  const rec = mkAlongSeg(horiz, p0, p1, fit.a, fit.b);
+  rec[4] = top; rec[5] = wallH; rec[6] = kind === 'ext' ? 1 : 0;
+  const o = {};
+  if (slider) {
+    o.style = style;
+    o.panels = Math.max(2, Math.min(4, +opts.panels || (width >= 11 ? 4 : width >= 8.5 ? 3 : 2)));
+  }
+  if (story === 2) { o.story = 2; o.level = 1; o.z = wallZ(w, M); }
+  if (Object.keys(o).length) rec[7] = o;
+  M.walls.door.push(rec);
+  const idx = M.walls.door.length - 1;
+  rebuildPlan();
+  return { ok: true, index: idx, width, style };
+}
+
+function setDoorOpenOp(i, t) {
+  const v = Math.max(0, Math.min(1, +t));
+  const d = doors.find((x) => x.rec && (M.walls.door || []).indexOf(x.rec) === i)
+    || doors.find((x) => x.doorIndex === i);
+  // Prefer index stored on the door object
+  const rec = (M.walls.door || [])[i];
+  for (const x of doors) {
+    if (x.rec === rec || x.doorIndex === i) {
+      x.open = v; x.hold = v;
+      if (x.slider) poseSlider(x);
+      else {
+        const e = v * v * (3 - 2 * v);
+        const ang = e * THREE.MathUtils.degToRad(x.maxDeg || 92);
+        for (const lf of (x.leaves || [])) lf.pivot.rotation.y = (x.side || 1) * lf.sign * ang;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 function openingHostedByWall(opening, wall, pad = 0.35) {
   // Same centerline (tight, so a parallel face-touching wall or a
   // perpendicular T-wall is not a host) and overlapping or abutting
@@ -2772,6 +3178,18 @@ function ensureEditor() {
     },
     pickDoor,
     pickWall,
+    pickWindow,
+    addWindow: addWindowOp,
+    removeWindow: removeWindowOp,
+    moveWindow: moveWindowOp,
+    resizeWindow: resizeWindowOp,
+    windowList,
+    highlightWindow: (i) => highlightSel(i == null ? null : { kind: 'window', index: i }),
+    setDoorStyle: setDoorStyleOp,
+    addDoor: addDoorOp,
+    setDoorOpen: setDoorOpenOp,
+    winPresets: () => WIN_PRESETS,
+    sliderWidths: () => SLIDER_WIDTHS,
     itemsGroup: () => itemsGroup,
     CX: () => CX, CZ: () => CZ,
     saveRemote: saveLayoutRemote,
@@ -4003,13 +4421,35 @@ function buildWallPicks(WS, H) {
       wallPickGroup.add(m);
     });
   }
+  (WS.win || []).forEach((w, i) => {
+    if (!w) return;
+    const x0 = Math.min(w[0], w[2]), x1 = Math.max(w[0], w[2]);
+    const y0 = Math.min(w[1], w[3]), y1 = Math.max(w[1], w[3]);
+    const horiz = (x1 - x0) >= (y1 - y0);
+    const sill = (typeof w[4] === 'number' ? w[4] : 3), head = (typeof w[5] === 'number' ? w[5] : 7);
+    const z0 = wallZ(w, M);
+    const gx = Math.max(x1 - x0, 0.08) + (horiz ? 0 : pad * 2);
+    const gz = Math.max(y1 - y0, 0.08) + (horiz ? pad * 2 : 0);
+    const h = Math.max(0.6, head - sill);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(gx, h, gz), wallPickMat);
+    m.position.set(Wx((x0 + x1) / 2), z0 + (sill + head) / 2, Wz((y0 + y1) / 2));
+    m.castShadow = m.receiveShadow = false;
+    m.frustumCulled = false;
+    m.userData.story = wallStory(w);
+    m.userData.wallPick = true;
+    m.userData.wallKind = 'win';
+    m.userData.wallIndex = i;
+    m.userData.winPick = true;
+    m.userData.wallRect = [x0, y0, x1, y1];
+    wallPickGroup.add(m);
+  });
   root.add(wallPickGroup);
 }
 function pickWall(ndc) {
   if (!wallPickGroup || !camera || !ndc) return null;
   const rc = new THREE.Raycaster();
   rc.setFromCamera(ndc, camera);
-  const hits = rc.intersectObjects(wallPickGroup.children, false).filter((x) => x.object && x.object.userData && x.object.userData.wallPick);
+  const hits = rc.intersectObjects(wallPickGroup.children, false).filter((x) => x.object && x.object.userData && x.object.userData.wallPick && !x.object.userData.winPick);
   if (!hits.length) return null;
   const d0 = hits[0].distance;
   const near = hits.filter((h) => h.distance <= d0 + 0.4);
@@ -4305,7 +4745,9 @@ function doorInfo(r) {
     if (gA && !gB) { garage = true; inward = -1; } else if (gB && !gA) { garage = true; inward = 1; }
     else if (opt.garage) { garage = true; inward = insideAny(pB[0], pB[1]) ? 1 : -1; }
   }
-  return { horiz, width, thick, cx, cy, top, ext, garage, inward, noLeaf: !!opt.noLeaf, color: opt.color, kind: garage ? 'garage' : ext ? 'ext' : 'int' };
+  const style = (!garage && (opt.style === 'sliding' || opt.style === 'pocket' || opt.style === 'barn' || opt.slider)) ? (opt.style || 'sliding') : null;
+  const kind = garage ? 'garage' : ext ? 'ext' : 'int';
+  return { horiz, width, thick, cx, cy, top, ext, garage, inward, noLeaf: !!opt.noLeaf, color: opt.color, style, panels: opt.panels || null, kind };
 }
 let gdoors = [];
 function ceilingHeightAt(fx, fy, fallback) {
@@ -4440,7 +4882,8 @@ function buildWindows(WS) {
       const b = makeSash(sw, h, fm); b.position.set(w / 4, 0, -0.05); holder.add(b);
       parts.push({ m: b, kind: 'slide', amt: -w * 0.47, x0: w / 4 });
     }
-    holder.traverse(o => { o.userData.winIdx = idx; });
+    holder.userData.winIdx = idx; holder.userData.winIndex = idx;
+    holder.traverse(o => { o.userData.winIdx = idx; o.userData.winIndex = idx; });
     winsGroup.add(holder);
     wins.push({ holder, type, parts, open: 0, manual: null, delay: (idx % 7) * 0.12 });
   });
@@ -4480,6 +4923,72 @@ function updateWindows(dt) {
   }
   if (moving || (!winsMode && winsGroup?.visible)) syncWindows();
 }
+function makeSliderPanel(w, h, style, col) {
+  const g = new THREE.Group();
+  const t = style === 'barn' ? 0.14 : 0.1;
+  const thick = style === 'barn' ? 0.16 : 0.08;
+  const frame = new THREE.MeshStandardMaterial({ color: col || (style === 'barn' ? '#4a2f1a' : '#2e3033'), roughness: 0.5, metalness: style === 'sliding' ? 0.25 : 0.05 });
+  doorPart(g, w, t, thick, frame, 0, h - t / 2, 0);
+  doorPart(g, t, h, thick, frame, -w / 2 + t / 2, h / 2, 0);
+  doorPart(g, t, h, thick, frame, w / 2 - t / 2, h / 2, 0);
+  doorPart(g, w, t, thick, frame, 0, t / 2, 0);
+  if (style === 'sliding') doorPart(g, w, t * 0.7, thick, frame, 0, h * 0.42, 0);
+  let fill;
+  if (style === 'sliding') {
+    fill = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, w - 2 * t), Math.max(0.05, h - 2 * t), 0.02), MAT.glass);
+  } else {
+    fill = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, w - 2 * t), Math.max(0.05, h - 2 * t), thick * 0.7), new THREE.MeshStandardMaterial({ color: style === 'barn' ? '#6b3f1e' : '#d8d0c4', roughness: 0.72 }));
+  }
+  fill.position.set(0, h / 2, 0);
+  g.add(fill);
+  return g;
+}
+function poseSlider(d) {
+  if (!d || !d.panels) return;
+  const t = Math.max(0, Math.min(1, +d.open || 0));
+  const e = t * t * (3 - 2 * t);
+  for (const p of d.panels) p.mesh.position.x = p.x0 + e * (p.travel || 0);
+}
+function buildSliderDoor(r, info, doorIndex) {
+  const style = sliderStyleOf(r) || 'sliding';
+  const n = sliderPanelCount(r);
+  const z0 = wallZ(r, M), st = wallStory(r);
+  const w = info.width, top = info.top;
+  const holder = new THREE.Group();
+  holder.position.set(Wx(info.cx), z0, Wz(info.cy));
+  holder.userData.doorIndex = doorIndex;
+  holder.userData.slider = true;
+  holder.userData.story = st;
+  holder.rotation.y = info.horiz ? 0 : -Math.PI / 2;
+  const col = info.color || (style === 'barn' ? '#4a2f1a' : '#2a2c2f');
+  const trackZ = style === 'barn' ? (info.thick / 2 + 0.14) : 0;
+  const trackM = new THREE.MeshStandardMaterial({ color: '#3a3a3a', roughness: 0.4, metalness: 0.5 });
+  doorPart(holder, w + 0.16, 0.05, 0.1, trackM, 0, 0.03, trackZ);
+  doorPart(holder, w + 0.16, 0.05, 0.1, trackM, 0, top - 0.05, trackZ);
+  if (style !== 'barn') {
+    const jt = 0.1, cm = (info.ext ? DOOR_MAT.casingExt : DOOR_MAT.casing) || trackM;
+    doorPart(holder, jt, top, Math.max(info.thick, 0.2) + 0.04, cm, -w / 2 + jt / 2, top / 2, 0);
+    doorPart(holder, jt, top, Math.max(info.thick, 0.2) + 0.04, cm, w / 2 - jt / 2, top / 2, 0);
+    doorPart(holder, w, jt, Math.max(info.thick, 0.2) + 0.04, cm, 0, top - jt / 2, 0);
+  }
+  const clear = style === 'barn' ? w : Math.max(1.5, w - 0.2);
+  const pw = clear / n;
+  const panels = [];
+  for (let i = 0; i < n; i++) {
+    const pn = makeSliderPanel(pw - 0.02, top - 0.12, style, col);
+    const x0 = -clear / 2 + pw * (i + 0.5);
+    const zOff = style === 'barn' ? trackZ : (i % 2 === 0 ? 0.045 : -0.045);
+    pn.position.set(x0, 0.04, zOff);
+    holder.add(pn);
+    let travel = 0;
+    if (style === 'pocket') travel = -(i + 1) * pw * 0.96;
+    else if (style === 'barn') travel = n === 1 ? -clear * 0.92 : (i < n / 2 ? -1 : 1) * pw * Math.ceil(n / 2) * 0.9;
+    else travel = -i * (pw - 0.04);
+    panels.push({ mesh: pn, x0, travel, i });
+  }
+  doorsGroup.add(holder);
+  doors.push({ cx: info.cx, cy: info.cy, horiz: info.horiz, half: w / 2, ext: info.ext, leaves: [], open: 0, side: 1, rec: r, z0, story: st, slider: true, style, panels, holder, doorIndex, maxDeg: 0 });
+}
 function buildDoors(WS) {
   doors = []; gdoors = [];
   doorsGroup = new THREE.Group(); doorsGroup.name = 'doors'; root.add(doorsGroup);
@@ -4495,6 +5004,7 @@ function buildDoors(WS) {
     // Removed door (keep opening): no leaf, jambs, casing, stops, head, or threshold.
     // Wall-end returns are added in buildWalls so the cut is a flush wall finish.
     if (info.noLeaf) return;
+    if (isSliderDoor(r)) { buildSliderDoor(r, info, di); return; }
     // wide cased openings stay open (no hinged leaf)
     if (width < 1.6 || top < 6 || width > (ext ? 7.2 : 6.2)) return;
     const jt = 0.12, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
@@ -4560,21 +5070,26 @@ function updateDoors(dt) {
     poseGarage(g);
   }
   for (const d of doors) {
+    if (d.hold != null) continue;
     let target = 0;
     if (px != null) {
       const dx = px - Wx(d.cx), dz = pz - Wz(d.cy);
       const along = d.horiz ? dx : dz, across = d.horiz ? dz : dx;
       const sameFloor = (d.z0 == null) || Math.abs(walkFloorZ - d.z0) < 4;
-      if (sameFloor && Math.abs(along) < d.half + 1.3 && Math.abs(across) < 4.6) target = 1;
+      const reach = d.slider ? (d.half + 2.2) : (d.half + 1.3);
+      if (sameFloor && Math.abs(along) < reach && Math.abs(across) < (d.slider ? 6 : 4.6)) target = 1;
       // pick the swing direction when it starts to open: away from whoever walked up
       if (target && d.open < 0.02) d.side = across > 0 ? -1 : 1;
     }
     if (d.open === target) continue;
-    const step = dt * 1.9;
+    const step = dt * (d.slider ? 1.4 : 1.9);
     d.open = target > d.open ? Math.min(target, d.open + step) : Math.max(target, d.open - step * 0.75);
-    const e = d.open * d.open * (3 - 2 * d.open);
-    const ang = e * THREE.MathUtils.degToRad(d.maxDeg);
-    for (const lf of d.leaves) lf.pivot.rotation.y = d.side * lf.sign * ang;
+    if (d.slider) poseSlider(d);
+    else {
+      const e = d.open * d.open * (3 - 2 * d.open);
+      const ang = e * THREE.MathUtils.degToRad(d.maxDeg);
+      for (const lf of d.leaves) lf.pivot.rotation.y = d.side * lf.sign * ang;
+    }
   }
 }
 function syncDoorsBtn() {
@@ -5336,7 +5851,7 @@ window.app = {
   rebuildPlan,
   setAutoDoors,
   getAutoDoors: () => autoDoors,
-  getDoors: () => doors.map(d => ({ cx: d.cx, cy: d.cy, ext: d.ext, leaves: d.leaves.length, open: +d.open.toFixed(2) })),
+  getDoors: () => doors.map(d => ({ cx: d.cx, cy: d.cy, ext: d.ext, leaves: (d.leaves || []).length, open: +d.open.toFixed(2), slider: !!d.slider, style: d.style || null, panels: d.panels ? d.panels.length : 0, hold: d.hold })),
   getGarageDoors: () => gdoors.map(g => ({ cx: g.cx, cy: g.cy, width: +(g.half * 2).toFixed(2), open: +g.open.toFixed(2), hold: g.hold })),
   getGarageOpeners: () => {
     const out = [];
@@ -5366,7 +5881,8 @@ window.app = {
   },
   getItemDoors: () => itemDoors.map(d => +d.open.toFixed(2)),
   getWindows: () => wins.map(w => ({ type: w.type, open: +w.open.toFixed(2) })),
-  setWindowsMode, doorList, removeDoor: removeDoorOp, restoreDoor: restoreDoorOp, garageSize: garageSizeOp, addGarageDoor: addGarageDoorOp, garageWallInfo: (k, i) => !!garageWallInfo(k, i), probeDoorHeader, probeBandAt, probeOpeningClear, probeFootprintClear, openingHostedByWall, pickDoor, pickWall,
+  setWindowsMode, doorList, removeDoor: removeDoorOp, restoreDoor: restoreDoorOp, garageSize: garageSizeOp, addGarageDoor: addGarageDoorOp, garageWallInfo: (k, i) => !!garageWallInfo(k, i), probeDoorHeader, probeBandAt, probeOpeningClear, probeFootprintClear, openingHostedByWall, pickDoor, pickWall, pickWindow,
+  addWindow: addWindowOp, removeWindow: removeWindowOp, moveWindow: moveWindowOp, resizeWindow: resizeWindowOp, windowList, setDoorStyle: setDoorStyleOp, addDoor: addDoorOp, setDoorOpen: setDoorOpenOp,
   removeWall: removeWallOp,
   removeRoomByName, getFinishes: () => finishes, setFinishes: setFinishesOp, getWalls: () => M?.walls,
   getWalkAudio: () => ({

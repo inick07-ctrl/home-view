@@ -159,7 +159,7 @@ pad.addEventListener('pointerdown', (e) => {
   if (tool === 'label') { record(); placeLabel(p); changed(); return; }
   if (tool === 'erase') { const hit = eraseAt(p); if (hit) changed(); return; }
   pad.setPointerCapture(e.pointerId);
-  drawing = { id: e.pointerId, stroke: { tool, pts: [p] } };
+  drawing = { id: e.pointerId, stroke: Object.assign({ tool, pts: [p] }, openingOpts(tool)) };
   render();
 });
 pad.addEventListener('pointermove', (e) => {
@@ -211,14 +211,39 @@ function segDist(p, a, b) {
 }
 
 /* ---------- side panel ---------- */
+function openingOpts(t) {
+  if (t === 'door') {
+    const style = ($('#fdDoorStyle') && $('#fdDoorStyle').value) || 'hinged';
+    const width = parseFloat(($('#fdDoorWidth') && $('#fdDoorWidth').value) || '3');
+    const panels = parseInt(($('#fdDoorPanels') && $('#fdDoorPanels').value) || '2', 10);
+    const o = {};
+    if (style && style !== 'hinged') { o.style = style; o.panels = panels; o.width = width || 8; }
+    else if (width && width !== 3) o.width = width;
+    return o;
+  }
+  if (t === 'window') {
+    const preset = ($('#fdWinPreset') && $('#fdWinPreset').value) || '3x4';
+    const [ws, hs] = preset.split('x').map(Number);
+    const sill = parseFloat(($('#fdWinSill') && $('#fdWinSill').value) || '3');
+    return { width: ws || 3, height: hs || 4, sill: Number.isFinite(sill) ? sill : 3 };
+  }
+  return {};
+}
 function setTool(t) {
   tool = t;
   document.querySelectorAll('.tools button').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
   $('#labelPick').hidden = t !== 'label';
+  const openPick = $('#openPick');
+  if (openPick) {
+    openPick.hidden = t !== 'door' && t !== 'window';
+    const d = $('#doorOpts'), w = $('#winOpts');
+    if (d) d.hidden = t !== 'door';
+    if (w) w.hidden = t !== 'window';
+  }
   const hints = {
     wall: 'Draw the outside walls of your house, then the inside walls. Lines don\'t need to be straight.',
-    door: 'Draw a short line across a wall where you want a door. The first one on an outside wall becomes the front door.',
-    window: 'Draw a short line along an outside wall for each window. If you mark none, windows are added for you.',
+    door: 'Draw a short line across a wall where you want a door. Choose hinged, sliding patio, pocket, or barn and a width first.',
+    window: 'Choose a size, then draw a short line along a wall for each window. If you mark none, windows are added for you.',
     label: 'Pick a room name, then tap inside that room.',
     erase: 'Tap a line, mark, or label to erase it.',
   };

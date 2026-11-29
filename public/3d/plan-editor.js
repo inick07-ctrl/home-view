@@ -201,8 +201,11 @@ export function mountPlanEditor(ctrl) {
   document.body.appendChild(banner);
 
   let tab = 'items';
-  let selected = null; // { kind: 'item'|'room'|'wall'|'door', id, index, ... }
+  let selected = null; // { kind: 'item'|'room'|'wall'|'door'|'window', id, index, ... }
   let doorNote = '';
+  let winNote = '';
+  let placingWin = { width: 3, height: 4, sill: 3 };
+  let placingDoor = { style: 'sliding', width: 8, panels: 2 };
   let placing = null; // catalog type to place
   addEventListener('peakstead-wall-decor', (e) => {
     const box = $('wallDecorToggle');
@@ -279,6 +282,7 @@ export function mountPlanEditor(ctrl) {
       const list = ctrl.getWalls()[sel.wallKind] || [];
       return !!list[sel.index];
     }
+    if (sel.kind === 'window') return !!(ctrl.getWalls().win || [])[sel.index];
     return false;
   }
 
@@ -406,6 +410,7 @@ export function mountPlanEditor(ctrl) {
     if (tab === 'items') renderItems(body);
     else if (tab === 'rooms') renderRooms(body);
     else if (tab === 'doors') renderDoors(body);
+    else if (tab === 'windows') renderWindows(body);
     else if (tab === 'colors') renderColors(body);
     else if (tab === 'floors') renderFloors(body);
     else renderWalls(body);
@@ -812,9 +817,128 @@ export function mountPlanEditor(ctrl) {
     ctrl.highlight(selected);
   }
 
-  function renderDoors(body) {
+
+  function parseFtIn(ftEl, inEl) {
+    return Math.max(0, (parseFloat(ftEl.value) || 0) + (parseFloat(inEl.value) || 0) / 12);
+  }
+  function ftInFields(val, id) {
+    let ft = Math.floor((+val || 0) + 1e-6);
+    let inch = Math.round(((+val || 0) - ft) * 12);
+    if (inch === 12) { ft += 1; inch = 0; }
+    const wrap = el('div', { class: 'dim-row' });
+    const ftI = el('input', { type: 'number', min: '0', step: '1', value: String(ft), id: id + 'Ft' });
+    const inI = el('input', { type: 'number', min: '0', max: '11', step: '1', value: String(inch), id: id + 'In' });
+    wrap.append(ftI, el('span', { text: 'ft' }), inI, el('span', { text: 'in' }));
+    return { wrap, ftI, inI, value: () => parseFtIn(ftI, inI) };
+  }
+  function winPresets() {
+    return (ctrl.winPresets && ctrl.winPresets()) || [
+      { id: '24x36', w: 2, h: 3, label: '24″ × 36″' },
+      { id: '36x48', w: 3, h: 4, label: '36″ × 48″' },
+      { id: '48x60', w: 4, h: 5, label: '48″ × 60″' },
+      { id: '72x48', w: 6, h: 4, label: '72″ × 48″ picture' },
+    ];
+  }
+  function sliderWidths() { return (ctrl.sliderWidths && ctrl.sliderWidths()) || [6, 8, 10, 12]; }
+  function doorStyleLabel(d) {
+    if (!d) return 'Door';
+    if (d.kind === 'garage') return 'Garage door';
+    if (d.style === 'sliding') return d.kind === 'ext' ? 'Sliding patio door' : 'Sliding door';
+    if (d.style === 'pocket') return 'Pocket door';
+    if (d.style === 'barn') return 'Barn door';
+    return d.kind === 'ext' ? 'Exterior door' : 'Interior door';
+  }
+
+  function renderWindows(body) {
+    const list0 = ctrl.windowList ? ctrl.windowList() : [];
+    const ok = canEdit();
+    body.appendChild(el('p', { id: 'editHint', class: winNote ? 'warn' : '', text: winNote || (ok ? 'Click a wall in the 3D view to add a window. Select a window to move it along the wall, change its size, or delete it.' : 'View only.') }));
+    if (ok) {
+      body.appendChild(el('label', { text: 'New window size' }));
+      const presets = el('div', { class: 'preset-row', id: 'winPresets' });
+      for (const p of winPresets()) {
+        const on = Math.abs(placingWin.width - p.w) < 0.05 && Math.abs(placingWin.height - p.h) < 0.05;
+        const b = el('button', { type: 'button', class: 'preset' + (on ? ' on' : ''), text: p.label });
+        b.onclick = () => { placingWin = { width: p.w, height: p.h, sill: placingWin.sill }; winNote = ''; render(); };
+        presets.appendChild(b);
+      }
+      body.appendChild(presets);
+      const dims = el('div', { class: 'dim-grid' });
+      const wF = ftInFields(placingWin.width, 'placeWinW');
+      const hF = ftInFields(placingWin.height, 'placeWinH');
+      const sF = ftInFields(placingWin.sill, 'placeWinS');
+      const commitPlace = () => { placingWin = { width: wF.value(), height: hF.value(), sill: sF.value() }; };
+      wF.ftI.onchange = wF.inI.onchange = hF.ftI.onchange = hF.inI.onchange = sF.ftI.onchange = sF.inI.onchange = commitPlace;
+      dims.append(el('label', { text: 'Width' }), wF.wrap, el('label', { text: 'Height' }), hF.wrap, el('label', { text: 'Sill height' }), sF.wrap);
+      body.appendChild(dims);
+    }
+    const list = el('div', { id: 'editList' });
+    const byStory = [[1, 'Floor 1'], [2, 'Floor 2']];
+    for (const [st, lab] of byStory) {
+      const ws = list0.filter((w) => (w.story || 1) === st);
+      if (!ws.length) continue;
+      list.appendChild(el('div', { class: 'group', text: lab + ' windows' }));
+      ws.forEach((w, n) => {
+        const b = el('button', { class: 'item' + (selected?.kind === 'window' && selected.index === w.index ? ' on' : ''), type: 'button' });
+        b.appendChild(document.createTextNode((w.room ? w.room + ' · ' : '') + 'Window ' + (n + 1)));
+        b.appendChild(el('small', { text: `${fmtFt(w.width)} × ${fmtFt(w.height)} · sill ${fmtFt(w.sill)}` }));
+        b.onclick = () => { selected = { kind: 'window', index: w.index }; winNote = ''; render(); ctrl.highlightWindow ? ctrl.highlightWindow(w.index) : ctrl.highlight({ kind: 'window', index: w.index }); };
+        list.appendChild(b);
+      });
+    }
+    if (!list0.length) list.appendChild(el('p', { class: 'muted', text: 'No windows yet.' }));
+    body.appendChild(list);
+    const w = selected?.kind === 'window' ? list0.find((x) => x.index === selected.index) : null;
+    if (!w || !ok) return;
+    const wrap = el('div', { id: 'editInspect' });
+    wrap.appendChild(el('h3', { text: (w.room ? w.room + ' — ' : '') + 'Window' }));
+    const presets = el('div', { class: 'preset-row' });
+    for (const p of winPresets()) {
+      const on = Math.abs(w.width - p.w) < 0.05 && Math.abs(w.height - p.h) < 0.05;
+      const b = el('button', { type: 'button', class: 'preset' + (on ? ' on' : ''), text: p.label });
+      b.onclick = () => applyWinSize(w.index, { width: p.w, height: p.h });
+      presets.appendChild(b);
+    }
+    wrap.appendChild(el('label', { text: 'Presets' }));
+    wrap.appendChild(presets);
+    const wF = ftInFields(w.width, 'selWinW');
+    const hF = ftInFields(w.height, 'selWinH');
+    const sF = ftInFields(w.sill, 'selWinS');
+    const apply = () => applyWinSize(w.index, { width: wF.value(), height: hF.value(), sill: sF.value() });
+    wF.ftI.onchange = wF.inI.onchange = hF.ftI.onchange = hF.inI.onchange = sF.ftI.onchange = sF.inI.onchange = apply;
+    wrap.append(el('label', { text: 'Width' }), wF.wrap, el('label', { text: 'Height' }), hF.wrap, el('label', { text: 'Sill height' }), sF.wrap);
+    wrap.appendChild(el('p', { class: 'muted', text: 'Drag the window along the wall in the 3D view to move it.' }));
+    const del = el('button', { type: 'button', class: 'danger', id: 'removeWindowBtn', text: 'Delete window' });
+    del.onclick = () => {
+      pushUndo();
+      const r = ctrl.removeWindow(w.index);
+      if (!r || !r.ok) { undo.pop(); winNote = (r && r.why) || 'Could not remove window'; render(); return; }
+      selected = null;
+      ctrl.highlightWindow ? ctrl.highlightWindow(null) : ctrl.highlight(null);
+      winNote = '';
+      persist(); render();
+    };
+    wrap.appendChild(del);
+    body.appendChild(wrap);
+  }
+  function applyWinSize(index, opts) {
+    pushUndo();
+    const r = ctrl.resizeWindow(index, opts);
+    if (!r || !r.ok) {
+      undo.pop();
+      winNote = (r && r.why) || 'That size does not fit on this wall';
+      render();
+      return;
+    }
+    winNote = '';
+    selected = { kind: 'window', index: r.index != null ? r.index : index };
+    persist(); render();
+    ctrl.highlightWindow ? ctrl.highlightWindow(selected.index) : ctrl.highlight({ kind: 'window', index: selected.index });
+  }
+
+    function renderDoors(body) {
     const list0 = ctrl.doorList ? ctrl.doorList() : [];
-    body.appendChild(el('p', { id: 'editHint', class: doorNote ? 'warn' : '', text: doorNote || (canEdit() ? 'Pick a door to remove it (leaves a full-height opening from floor to ceiling, or fill it with wall), recolor it, or resize a garage door. Add a garage door from Walls → select an exterior garage wall. Click a door in the 3D view to select it.' : 'View only.') }));
+    body.appendChild(el('p', { id: 'editHint', class: doorNote ? 'warn' : '', text: doorNote || (canEdit() ? 'Pick a door to remove it, recolor it, or change its type (hinged, sliding patio, pocket, or barn). Click a wall to add a sliding door, or convert an existing door. Add a garage door from Walls.' : 'View only.') }));
     const list = el('div', { id: 'editList' });
     const groups = [['garage', 'Garage doors'], ['ext', 'Exterior doors'], ['int', 'Interior doors']];
     for (const [k, lab] of groups) {
@@ -823,17 +947,35 @@ export function mountPlanEditor(ctrl) {
       list.appendChild(el('div', { class: 'group', text: lab }));
       ds.forEach((d, n) => {
         const b = el('button', { class: 'item' + (selected?.kind === 'door' && selected.index === d.index ? ' on' : ''), type: 'button', 'data-door': String(d.index) });
-        b.appendChild(document.createTextNode(`${lab.replace(/s$/, '')} ${n + 1}${d.room ? ' · ' + d.room : ''}`));
-        b.appendChild(el('small', { text: `${fmtFt(d.width)} wide${d.removed ? ' · removed (full-height opening)' : d.hasLeaf ? '' : ' · cased opening'}` }));
+        b.appendChild(document.createTextNode(`${doorStyleLabel(d)} ${n + 1}${d.room ? ' · ' + d.room : ''}`));
+        b.appendChild(el('small', { text: `${fmtFt(d.width)} wide${d.removed ? ' · removed (full-height opening)' : d.style === 'sliding' ? ' · slider' : d.style === 'pocket' ? ' · pocket' : d.style === 'barn' ? ' · barn' : d.hasLeaf ? '' : ' · cased opening'}${d.panels ? ' · ' + d.panels + ' panels' : ''}` }));
         b.onclick = () => { selected = { kind: 'door', index: d.index }; render(); ctrl.highlightDoor(d.index); };
         list.appendChild(b);
       });
     }
     body.appendChild(list);
+    if (canEdit() && ctrl.addDoor) {
+      body.appendChild(el('h3', { text: 'Add a sliding door' }));
+      const row = el('div', { class: 'row' });
+      const ts = el('select', { id: 'newSliderStyle' });
+      for (const [k, lab] of [['sliding', 'Patio slider'], ['pocket', 'Pocket'], ['barn', 'Barn']]) {
+        const o = el('option', { value: k, text: lab }); if (k === placingDoor.style) o.selected = true; ts.appendChild(o);
+      }
+      const ws = el('select', { id: 'newSliderWidth' });
+      for (const w of sliderWidths()) { const o = el('option', { value: String(w), text: w + '′ wide' }); if (w === placingDoor.width) o.selected = true; ws.appendChild(o); }
+      const ps = el('select', { id: 'newSliderPanels' });
+      for (const n of [2, 3, 4]) { const o = el('option', { value: String(n), text: n + ' panels' }); if (n === placingDoor.panels) o.selected = true; ps.appendChild(o); }
+      const go = el('button', { type: 'button', class: placing === '__slider__' ? 'primary' : '', text: placing === '__slider__' ? 'Click a wall…' : 'Place on a wall' });
+      const sync = () => { placingDoor = { style: ts.value, width: parseFloat(ws.value), panels: parseInt(ps.value, 10) }; };
+      ts.onchange = ws.onchange = ps.onchange = sync;
+      go.onclick = () => { sync(); placing = placing === '__slider__' ? null : '__slider__'; if (placing) placingWin = placingWin; render(); };
+      row.append(ts, ws, ps, go);
+      body.appendChild(row);
+    }
     const d = selected?.kind === 'door' ? list0.find((x) => x.index === selected.index) : null;
     if (!d || !canEdit()) return;
     const wrap = el('div', { id: 'editInspect' });
-    wrap.appendChild(el('h3', { text: (d.kind === 'garage' ? 'Garage door' : d.kind === 'ext' ? 'Exterior door' : 'Interior door') + (d.room ? ' — ' + d.room : '') }));
+    wrap.appendChild(el('h3', { text: doorStyleLabel(d) + (d.room ? ' — ' + d.room : '') }));
     const acts = el('div', { class: 'row' });
     const done = () => { persist(); render(); };
     if (d.removed) {
@@ -875,9 +1017,55 @@ export function mountPlanEditor(ctrl) {
       wrap.appendChild(s);
       if (doorNote) wrap.appendChild(el('p', { id: 'gdSizeNote', class: 'editWarn', text: doorNote }));
     }
+    if (d.kind !== 'garage' && !d.removed && canEdit() && ctrl.setDoorStyle) {
+      wrap.appendChild(el('label', { text: 'Door type' }));
+      const ts = el('select', { id: 'doorStyle' });
+      const curStyle = d.style || 'hinged';
+      for (const [k, lab] of [['hinged', 'Hinged (swing)'], ['sliding', 'Sliding (patio slider)'], ['pocket', 'Pocket slider'], ['barn', 'Barn slider']]) {
+        const o = el('option', { value: k, text: lab }); if (k === curStyle) o.selected = true; ts.appendChild(o);
+      }
+      ts.onchange = () => applyDoorStyle(d.index, ts.value, { width: d.width, panels: d.panels });
+      wrap.appendChild(ts);
+      if (curStyle === 'sliding' || curStyle === 'pocket' || curStyle === 'barn') {
+        wrap.appendChild(el('label', { text: 'Width' }));
+        const ws = el('select', { id: 'sliderWidth' });
+        const widths = sliderWidths();
+        const opts = widths.slice();
+        if (!opts.some((x) => Math.abs(x - d.width) < 0.2)) opts.push(+d.width.toFixed(2));
+        opts.sort((a, b) => a - b);
+        for (const w of opts) {
+          const o = el('option', { value: String(w), text: w + '′' }); if (Math.abs(w - d.width) < 0.2) o.selected = true; ws.appendChild(o);
+        }
+        ws.onchange = () => applyDoorStyle(d.index, curStyle, { width: parseFloat(ws.value), panels: d.panels });
+        wrap.appendChild(ws);
+        wrap.appendChild(el('label', { text: 'Panels' }));
+        const ps = el('select', { id: 'sliderPanels' });
+        const curP = d.panels || (d.width >= 11 ? 4 : d.width >= 8.5 ? 3 : 2);
+        for (const n of [2, 3, 4]) { const o = el('option', { value: String(n), text: n + ' panels' }); if (n === curP) o.selected = true; ps.appendChild(o); }
+        ps.onchange = () => applyDoorStyle(d.index, curStyle, { width: d.width, panels: parseInt(ps.value, 10) });
+        wrap.appendChild(ps);
+      }
+    }
+    if (canEdit() && ctrl.addDoor) {
+      wrap.appendChild(el('p', { class: 'muted', text: 'To add a new sliding door, choose a size below, then click a wall in the 3D view.' }));
+    }
     wrap.appendChild(el('label', { text: 'Door color' }));
     wrap.appendChild(swatches(DOOR_PALETTE, d.color, (c) => { pushUndo(); ctrl.setDoorColor(d.index, c); persist(); render(); }, true));
     body.appendChild(wrap);
+  }
+  function applyDoorStyle(index, style, opts) {
+    pushUndo();
+    const r = ctrl.setDoorStyle(index, style, opts || {});
+    if (!r || !r.ok) {
+      undo.pop();
+      doorNote = (r && r.why) || 'Could not change this door';
+      render();
+      return;
+    }
+    doorNote = '';
+    selected = { kind: 'door', index: r.index != null ? r.index : index };
+    persist(); render();
+    ctrl.highlightDoor(selected.index);
   }
   function swatches(pal, cur, onPick, allowClear) {
     const box = el('div', { class: 'swatches' });
@@ -1076,6 +1264,22 @@ export function mountPlanEditor(ctrl) {
     const acts = el('div', { class: 'row' });
     const door = el('button', { type: 'button', text: 'Add doorway' });
     door.onclick = () => { pushUndo(); ctrl.addDoorway(kind, index); persist(); render(); };
+    const win = el('button', { type: 'button', text: 'Add window' });
+    win.onclick = () => {
+      pushUndo();
+      const r = ctrl.addWindow ? ctrl.addWindow(kind, index, { ...placingWin }) : { ok: false, why: 'unavailable' };
+      if (!r.ok) { undo.pop(); if ($('editHint')) $('editHint').textContent = 'Could not add window: ' + r.why; return; }
+      selected = { kind: 'window', index: r.index }; tab = 'windows'; persist(); render();
+      ctrl.highlightWindow ? ctrl.highlightWindow(r.index) : ctrl.highlight({ kind: 'window', index: r.index });
+    };
+    const slider = el('button', { type: 'button', text: 'Add sliding door' });
+    slider.onclick = () => {
+      pushUndo();
+      const r = ctrl.addDoor ? ctrl.addDoor(kind, index, { ...placingDoor }) : { ok: false, why: 'unavailable' };
+      if (!r.ok) { undo.pop(); if ($('editHint')) $('editHint').textContent = 'Could not add door: ' + r.why; return; }
+      selected = { kind: 'door', index: r.index }; tab = 'doors'; persist(); render();
+      ctrl.highlightDoor(r.index);
+    };
     const del = el('button', { type: 'button', class: 'danger', text: 'Remove wall' });
     del.onclick = () => {
       if (!confirmRemoveWall(kind)) return;
@@ -1085,7 +1289,7 @@ export function mountPlanEditor(ctrl) {
       persist();
       render();
     };
-    acts.append(door, del);
+    acts.append(door, win, slider, del);
     wrap.appendChild(acts);
     if (ctrl.garageWallInfo && ctrl.garageWallInfo(kind, index)) {
       const g = el('div', { class: 'row' });
@@ -1226,7 +1430,43 @@ export function mountPlanEditor(ctrl) {
         return;
       }
     }
+    if (placing === '__window__' || placing === '__slider__' || tab === 'windows') {
+      const winHit0 = (placing !== '__slider__') ? pickWindowAt(ev) : null;
+      if (winHit0) {
+        ev.preventDefault(); ev.stopPropagation();
+        beginWindowDrag(ev, winHit0);
+        return;
+      }
+      const wallForOpen = pickWallAt(ev);
+      if (wallForOpen && canEdit() && (placing === '__window__' || placing === '__slider__' || tab === 'windows')) {
+        ev.preventDefault(); ev.stopPropagation();
+        const atOpen = eventToPlan(ev);
+        const wallRec = (ctrl.getWalls()[wallForOpen.wallKind] || [])[wallForOpen.index];
+        const horiz = wallRec ? ((wallRec[2] - wallRec[0]) >= (wallRec[3] - wallRec[1])) : true;
+        const along = (atOpen && atOpen.x != null) ? (horiz ? atOpen.x : atOpen.y) : undefined;
+        if (placing === '__slider__') {
+          pushUndo();
+          const r = ctrl.addDoor(wallForOpen.wallKind, wallForOpen.index, { ...placingDoor, along });
+          if (!r.ok) { undo.pop(); doorNote = r.why; tab = 'doors'; placing = null; render(); return; }
+          placing = null; tab = 'doors'; selected = { kind: 'door', index: r.index }; persist(); render(); ctrl.highlightDoor(r.index);
+        } else {
+          pushUndo();
+          const r = ctrl.addWindow(wallForOpen.wallKind, wallForOpen.index, { ...placingWin, along });
+          if (!r.ok) { undo.pop(); winNote = r.why; tab = 'windows'; render(); return; }
+          placing = placing === '__window__' ? null : placing;
+          tab = 'windows'; selected = { kind: 'window', index: r.index }; winNote = ''; persist(); render();
+          ctrl.highlightWindow ? ctrl.highlightWindow(r.index) : ctrl.highlight({ kind: 'window', index: r.index });
+        }
+        return;
+      }
+    }
     if (!placing) {
+      const winHit = pickWindowAt(ev);
+      if (winHit) {
+        ev.preventDefault(); ev.stopPropagation();
+        beginWindowDrag(ev, winHit);
+        return;
+      }
       const doorHit = pickDoorAt(ev);
       if (doorHit) {
         ev.preventDefault(); ev.stopPropagation();
@@ -1312,6 +1552,7 @@ export function mountPlanEditor(ctrl) {
             ctrl.highlight(isSel ? selected : { ...w, hover: true });
           } else if (selected?.kind === 'wall') ctrl.highlight(selected);
           else if (selected?.kind === 'door') ctrl.highlightDoor(selected.index);
+          else if (selected?.kind === 'window') (ctrl.highlightWindow ? ctrl.highlightWindow(selected.index) : ctrl.highlight({ kind: 'window', index: selected.index }));
           else if (selected) ctrl.highlight(selected);
           else ctrl.highlight(null);
         }
@@ -1324,6 +1565,26 @@ export function mountPlanEditor(ctrl) {
     }
     const plan = eventToPlan(ev);
     if (!plan || plan.x == null) return;
+    if (dragging.win != null) {
+      const rec = (ctrl.getWalls().win || [])[dragging.win];
+      if (!rec) return;
+      const horiz = (rec[2] - rec[0]) >= (rec[3] - rec[1]);
+      const along = horiz ? plan.x : plan.y;
+      dragging.lastAlong = along;
+      const width = horiz ? rec[2] - rec[0] : rec[3] - rec[1];
+      const a = along - width / 2, b = along + width / 2;
+      const p0 = horiz ? rec[1] : rec[0], p1 = horiz ? rec[3] : rec[2];
+      const sill = rec[4] ?? 3, head = rec[5] ?? 7;
+      ctrl.highlight({
+        kind: 'box',
+        x0: (horiz ? Math.min(a, b) : Math.min(p0, p1)) - 0.1,
+        y0: (horiz ? Math.min(p0, p1) : Math.min(a, b)) - 0.1,
+        x1: (horiz ? Math.max(a, b) : Math.max(p0, p1)) + 0.1,
+        y1: (horiz ? Math.max(p0, p1) : Math.max(a, b)) + 0.1,
+        h0: sill - 0.08, h1: head + 0.08,
+      });
+      return;
+    }
     if (dragging.id) {
       const items = cloneItems(ctrl.getItems());
       const it = items.find((x) => x.id === dragging.id);
@@ -1370,6 +1631,32 @@ export function mountPlanEditor(ctrl) {
     if (resizeIdx != null) {
       const r = ctrl.getRooms()[resizeIdx];
       if (r) finalRect = [r[3], r[4], r[5], r[6]];
+    }
+    const winDrag = dragging.win;
+    const winAlong = dragging.lastAlong;
+    if (winDrag != null && winAlong != null && ctrl.moveWindow) {
+      if (dragging.origAlong != null && Math.abs(winAlong - dragging.origAlong) < 0.12) {
+        dragging = null;
+        ctrl.setOrbitEnabled?.(true);
+        persist(); render();
+        if (selected?.kind === 'window') (ctrl.highlightWindow ? ctrl.highlightWindow(selected.index) : ctrl.highlight(selected));
+        return;
+      }
+      if (moved) { undo.push(moved); if (undo.length > 40) undo.shift(); }
+      const r = ctrl.moveWindow(winDrag, winAlong);
+      if (!r || !r.ok) {
+        if (moved) undo.pop();
+        if (moved && ctrl.applyLayout) ctrl.applyLayout(moved);
+        winNote = (r && r.why) || 'Could not move the window there';
+      } else {
+        winNote = '';
+        selected = { kind: 'window', index: r.index != null ? r.index : winDrag };
+      }
+      dragging = null;
+      ctrl.setOrbitEnabled?.(true);
+      persist(); render();
+      if (selected?.kind === 'window') (ctrl.highlightWindow ? ctrl.highlightWindow(selected.index) : ctrl.highlight(selected));
+      return;
     }
     if (moved) {
       undo.push(moved);
@@ -1454,6 +1741,40 @@ export function mountPlanEditor(ctrl) {
     const at = eventToPlan(ev);
     if (!at || at.x == null) return null;
     return nearestWall(at.x, at.y, 1.8);
+  }
+  function pickWindowAt(ev) {
+    const rec = canvas.getBoundingClientRect();
+    ndc.x = ((ev.clientX - rec.left) / rec.width) * 2 - 1;
+    ndc.y = -((ev.clientY - rec.top) / rec.height) * 2 + 1;
+    if (ctrl.pickWindow) {
+      const hit = ctrl.pickWindow(ndc);
+      if (hit) return hit;
+    }
+    const at = eventToPlan(ev);
+    if (!at || at.x == null) return null;
+    return nearestWindow(at.x, at.y, 0.7);
+  }
+  function nearestWindow(x, y, max = 0.7) {
+    const list = ctrl.getWalls()?.win || [];
+    let best = null, bestD = max;
+    list.forEach((w, i) => {
+      const d = distToSeg(x, y, w[0], w[1], w[2], w[3]);
+      if (d < bestD) { bestD = d; best = { kind: 'window', index: i }; }
+    });
+    return best;
+  }
+  function beginWindowDrag(ev, winHit) {
+    tab = 'windows';
+    select({ kind: 'window', index: winHit.index });
+    ctrl.highlightWindow ? ctrl.highlightWindow(winHit.index) : ctrl.highlight({ kind: 'window', index: winHit.index });
+    try { ev.target.setPointerCapture?.(ev.pointerId); } catch {}
+    const rec = (ctrl.getWalls().win || [])[winHit.index];
+    const horiz = rec ? ((rec[2] - rec[0]) >= (rec[3] - rec[1])) : true;
+    const at = eventToPlan(ev);
+    const origAlong = rec ? ((horiz ? rec[0] + rec[2] : rec[1] + rec[3]) / 2) : null;
+    dragging = { win: winHit.index, horiz, origAlong, lastAlong: origAlong, start: currentLayout() };
+    void at;
+    ctrl.setOrbitEnabled?.(false);
   }
   function pickDoorAt(ev) {
     const rec = canvas.getBoundingClientRect();
@@ -1549,7 +1870,8 @@ function buildDrawer() {
     el('button', { type: 'button', 'data-tab': 'items', class: 'on', text: 'Items' }),
     el('button', { type: 'button', 'data-tab': 'rooms', text: 'Rooms' }),
     el('button', { type: 'button', 'data-tab': 'walls', text: 'Walls' }),
-    el('button', { type: 'button', 'data-tab': 'doors', text: 'Doors', title: 'Remove, restore, recolor doors; add or resize garage doors' }),
+    el('button', { type: 'button', 'data-tab': 'doors', text: 'Doors', title: 'Remove, restore, recolor, or convert doors; add sliding patio, pocket, or barn doors' }),
+    el('button', { type: 'button', 'data-tab': 'windows', text: 'Windows', title: 'Add, move, resize, or remove windows' }),
     el('button', { type: 'button', 'data-tab': 'colors', text: 'Colors', title: 'Wall paint, doors, cabinets, tiles, fixture & hardware finishes' }),
     el('button', { type: 'button', 'data-tab': 'floors', text: 'Floors', title: 'Flooring type, wood species, stain, and plank direction' }),
   );

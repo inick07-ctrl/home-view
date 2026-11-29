@@ -413,7 +413,7 @@ export function interpretSketch(sketch, size = {}) {
   const marks = strokes.filter((s) => s.tool === 'door' || s.tool === 'window').map((s) => {
     const fp = s.pts.map(toF);
     const c = [fp.reduce((t, p) => t + p[0], 0) / fp.length, fp.reduce((t, p) => t + p[1], 0) / fp.length];
-    return { tool: s.tool, c, len: strokeLength(fp) };
+    return { tool: s.tool, c, len: strokeLength(fp), style: s.style, width: s.width, panels: s.panels, sill: s.sill, head: s.head, height: s.height };
   });
   const runForMark = (m, maxD = 3.2) => {
     let best = null, bestD = maxD;
@@ -430,7 +430,7 @@ export function interpretSketch(sketch, size = {}) {
     const r = runForMark(m);
     if (!r) continue;
     const at = Math.max(r.a, Math.min(r.b, r.horiz ? m.c[0] : m.c[1]));
-    (m.tool === 'door' ? doorMarks : winMarks).push({ run: r, at, len: m.len });
+    (m.tool === 'door' ? doorMarks : winMarks).push({ run: r, at, len: m.len, style: m.style, width: m.width, panels: m.panels, sill: m.sill, head: m.head, height: m.height });
   }
 
   // 10) Interior openings: connect every room with as few doors as feel natural.
@@ -493,12 +493,14 @@ export function interpretSketch(sketch, size = {}) {
       const mid = (run.a + run.b) / 2;
       run.ops.push({ s: mid - half, e: mid + half, kind: 'door', top: 8 });
     } else {
-      const w = DOOR_W(p);
+      const w = (mk && mk.width) ? mk.width : DOOR_W(p);
       if (L < w + 0.6) continue;
       // Doors sit near a corner (leaves wall for furniture) unless a mark says where.
       let mid = mk ? mk.at : (run.a + 0.4 + w / 2);
       mid = Math.max(run.a + 0.3 + w / 2, Math.min(run.b - 0.3 - w / 2, mid));
-      run.ops.push({ s: mid - w / 2, e: mid + w / 2, kind: 'door', top: 7 });
+      const op = { s: mid - w / 2, e: mid + w / 2, kind: 'door', top: (mk && mk.style) ? 8 : 7 };
+      if (mk && mk.style) { op.style = mk.style; op.panels = mk.panels || 2; }
+      run.ops.push(op);
     }
   }
 
@@ -544,7 +546,12 @@ export function interpretSketch(sketch, size = {}) {
   let frontDone = false;
   for (const d of doorMarks.filter((m) => m.run.kind === 'ext')) {
     if (d.run.inner && d.run.inner.type === 'garage' && d.run.ops.some((o) => o.garage)) continue;
-    if (addOp(d.run, { s: d.at - 1.75, e: d.at + 1.75, kind: 'door', top: 8 })) frontDone = true;
+    {
+      const half = d.width ? d.width / 2 : 1.75;
+      const op = { s: d.at - half, e: d.at + half, kind: 'door', top: 8 };
+      if (d.style) { op.style = d.style; op.panels = d.panels || (d.width >= 11 ? 4 : d.width >= 8.5 ? 3 : 2); }
+      if (addOp(d.run, op)) frontDone = true;
+    }
   }
   if (!frontDone && !live.some((r) => r.outside)) {
     const want = live.find((r) => r.type === 'entry') || live.find((r) => r.type === 'living') || live.find((r) => HUB.has(r.type) && r.type !== 'hallway') || live.find((r) => r.type !== 'garage');
@@ -559,7 +566,12 @@ export function interpretSketch(sketch, size = {}) {
   if (userWindows.length) {
     for (const w of userWindows) {
       if (w.run.inner && w.run.inner.type === 'garage') continue;
-      addOp(w.run, { s: w.at - 1.75, e: w.at + 1.75, kind: 'win', sill: 3, head: 7 });
+      {
+        const half = w.width ? w.width / 2 : 1.75;
+        const sill = w.sill != null ? +w.sill : 3;
+        const head = w.head != null ? +w.head : sill + (w.height || 4);
+        addOp(w.run, { s: w.at - half, e: w.at + half, kind: 'win', sill, head });
+      }
     }
   } else {
     for (const r of extRuns) {
@@ -583,7 +595,15 @@ export function interpretSketch(sketch, size = {}) {
   for (const r of runs) {
     const ext = r.kind === 'ext';
     const ops = r.ops.slice().sort((p, q) => p.s - q.s);
-    const doors = ops.filter((o) => o.kind === 'door').map((o) => [o.s, o.e, o.top || 7]);
+    const doors = ops.filter((o) => o.kind === 'door').map((o) => {
+      const rec = [o.s, o.e, o.top || 7];
+      const opts = {};
+      if (o.garage) opts.garage = true;
+      if (o.style) opts.style = o.style;
+      if (o.panels) opts.panels = o.panels;
+      if (Object.keys(opts).length) rec.push(opts);
+      return rec;
+    });
     const windows = ops.filter((o) => o.kind === 'win').map((o) => [o.s, o.e, o.sill ?? 3, o.head ?? 7]);
     if (r.horiz) walls.seg(r.a, r.c, r.b, r.c, { ext, h: wallH, doors, windows });
     else walls.seg(r.c, r.a, r.c, r.b, { ext, h: wallH, doors, windows });

@@ -59,10 +59,24 @@
 #clearanceBanner.show{display:block}
 @media (max-width:600px){
   #editDrawer{right:8px;left:8px;width:auto;top:calc(var(--tbh,52px) + 6px);max-height:calc(100vh - var(--tbh,52px) - 14px)}
-  #editTabs{padding:8px 8px 8px;gap:4px}
-  #editTabs button{font-size:11.5px;padding:6px 4px;min-width:48px}
+  #editTabs{padding:8px 8px 8px;gap:3px}
+  #editTabs button{font-size:11px;padding:6px 3px;min-width:0;flex:1 1 12%}
   #editFloorBar{padding:8px 8px;gap:6px}
   #editFloorBar button{padding:6px 8px}
+}
+
+
+.dim-row{display:flex;align-items:center;gap:6px;margin:0 0 6px}
+.dim-row input[type=number],#editInspect .dim-row input[type=number]{width:4.2em;flex:0 0 auto;max-width:4.6em;font:inherit;color:#f3f1ec;background:#11161b;border:1px solid rgba(255,255,255,.14);border-radius:8px;padding:6px 8px}
+.dim-row span{font-size:11px;color:#aab2bb;font-weight:600}
+.dim-grid{margin:4px 0 10px}
+.preset-row{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}
+#editDrawer button.preset{font:inherit;font-size:11.5px;font-weight:650;padding:5px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:#f4f1ea}
+#editDrawer button.preset.on{background:rgba(224,169,90,.28);border-color:rgba(224,169,90,.7);color:#fff}
+#editDrawer .muted{font-size:11.5px;color:#aab2bb;margin:8px 0}
+@media (max-width:600px){
+  .dim-row input[type=number]{width:3.6em;padding:5px 6px}
+  #editDrawer button.preset{font-size:11px;padding:5px 6px}
 }
 
 /* colors & doors tabs */

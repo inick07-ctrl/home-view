@@ -355,6 +355,39 @@ function drawFloorPlan(xf, snap, { labels = true, dims = true } = {}) {
         bits.push(line(xf.X(a), xf.Y(d), xf.X(c), xf.Y(d), swOpen));
       }
     };
+    const style = meta.style || (w[7] && typeof w[7] === 'object' && w[7].style) || null;
+    if (style === 'sliding' || style === 'pocket' || style === 'barn') {
+      jambs();
+      const n = Math.max(2, Math.min(4, +(meta.panels || (w[7] && w[7].panels) || (width >= 11 ? 4 : width >= 8.5 ? 3 : 2))));
+      for (let i = 1; i < n; i++) {
+        const t = i / n;
+        if (horiz) {
+          const x = xf.X(a + (c - a) * t);
+          bits.push(line(x, xf.Y(Math.min(b, d)) - 0.05, x, xf.Y(Math.max(b, d)) + 0.05, 0.007));
+        } else {
+          const y = xf.Y(b + (d - b) * t);
+          bits.push(line(xf.X(Math.min(a, c)) - 0.05, y, xf.X(Math.max(a, c)) + 0.05, y, 0.007));
+        }
+      }
+      // slide arrow offset to the side of the wall
+      const lab = style === 'pocket' ? 'POCKET' : style === 'barn' ? 'BARN' : ('SLIDER ' + fmtFtInTight(width));
+      if (horiz) {
+        const y = xf.Y(cy) + 0.16;
+        const x0 = xf.X(a) + 0.1, x1 = xf.X(c) - 0.1;
+        bits.push(line(x0, y, x1, y, 0.008));
+        bits.push(`<polygon points="${x0},${y} ${x0 + 0.07},${y - 0.04} ${x0 + 0.07},${y + 0.04}" fill="#111"/>`);
+        bits.push(`<polygon points="${x1},${y} ${x1 - 0.07},${y - 0.04} ${x1 - 0.07},${y + 0.04}" fill="#111"/>`);
+        bits.push(text(xf.X(cx), y - 0.1, lab, 0.07, { bold: true }));
+      } else {
+        const x = xf.X(cx) + 0.16;
+        const y0 = xf.Y(b) + 0.1, y1 = xf.Y(d) - 0.1;
+        bits.push(line(x, y0, x, y1, 0.008));
+        bits.push(`<polygon points="${x},${y0} ${x - 0.04},${y0 + 0.07} ${x + 0.04},${y0 + 0.07}" fill="#111"/>`);
+        bits.push(`<polygon points="${x},${y1} ${x - 0.04},${y1 - 0.07} ${x + 0.04},${y1 - 0.07}" fill="#111"/>`);
+        bits.push(text(x + 0.1, xf.Y(cy), lab, 0.07, { bold: true, rotate: -90 }));
+      }
+      return;
+    }
     if (width >= 7.5) { jambs(); return; } // wide cased opening: no door leaf to swing
     if (horiz) {
       bits.push(line(xf.X(a), xf.Y(b), xf.X(a), xf.Y(d), swOpen));
@@ -1020,12 +1053,17 @@ function drawA4(W, H, snap, info) {
       const width = (snap.doorList || []).find((d) => d.index === i)?.width || (horiz ? wr[2] - wr[0] : wr[3] - wr[1]);
       const metaD = (snap.doorList || []).find((d) => d.index === i) || {};
       const kind = metaD.kind || (width >= 7.5 ? 'garage' : 'door');
+      const style = metaD.style || (w[7] && typeof w[7] === 'object' && w[7].style) || null;
       const type = metaD.removed
         ? 'Opening (full height)'
-        : kind === 'garage' ? 'Overhead garage' : kind === 'ext' ? 'Exterior swing' : 'Interior swing';
+        : kind === 'garage' ? 'Overhead garage'
+        : style === 'sliding' ? ((kind === 'ext' ? 'Exterior' : 'Interior') + ' sliding')
+        : style === 'pocket' ? 'Pocket sliding'
+        : style === 'barn' ? 'Barn sliding'
+        : kind === 'ext' ? 'Exterior swing' : 'Interior swing';
       const mark = kind === 'garage' ? 'GD' + (doors.filter((d) => d[0].startsWith('GD')).length + 1) : 'D' + (doors.length + 1);
       const ht = fmtFtInTight(metaD.removed ? (metaD.openingTop || w[5] || snap.wallH || 9) : (w[4] || 7));
-      const notes = [metaD.room, metaD.removed ? 'Opening only; no header' : '', (!metaD.removed && kind === 'garage') ? 'Incl. opener (typ.)' : ''].filter(Boolean).join('; ');
+      const notes = [metaD.room, metaD.removed ? 'Opening only; no header' : '', (!metaD.removed && kind === 'garage') ? 'Incl. opener (typ.)' : '', (!metaD.removed && style && metaD.panels) ? (metaD.panels + ' panels') : ''].filter(Boolean).join('; ');
       doors.push([mark, type, fmtFtInTight(width) + ' wide', ht, notes || '—']);
     });
     table('DOOR SCHEDULE', doors.length ? doors : [['—', 'None', '—', '—', '—']]);
@@ -1037,7 +1075,7 @@ function drawA4(W, H, snap, info) {
       const width = horiz ? wr[2] - wr[0] : wr[3] - wr[1];
       const sill = w[4] ?? 3, head = w[5] ?? 7;
       const ht = head - sill;
-      wins.push(['W' + (i + 1), 'Window (typ.)', fmtFtInTight(width) + ' wide', fmtFtInTight(ht) + ` (sill ${fmtFtInTight(sill)})`, 'Field-verify type / muntins']);
+      wins.push(['W' + (i + 1), fmtFtInTight(width) + ' × ' + fmtFtInTight(ht) + ' window', fmtFtInTight(width) + ' wide', fmtFtInTight(ht) + ` (sill ${fmtFtInTight(sill)})`, 'Field-verify type / muntins']);
     });
     table('WINDOW SCHEDULE', wins.length ? wins : [['—', 'None', '—', '—', '—']]);
 

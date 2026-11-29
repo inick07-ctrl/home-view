@@ -20,7 +20,7 @@ import {
   circulationRects, hallwayMouthZones, isCirculationRoom, roomOpenings,
   makeItem,
 } from './furniture.js';
-import { roomStory, itemStory, roomAtStory, hasFloor2 } from './story.js';
+import { roomStory, itemStory, roomAtStory, hasFloor2, wallStory } from './story.js';
 
 export const HALL_MOUTH_FT = 3;
 export const DOOR_CLEAR_FT = 3;
@@ -300,8 +300,27 @@ function hostsNear(it, list, maxDist = 2.2) {
  * Why this floor-standing item is invalid, or null if it is fine.
  * `ctx.zones` holds fireplace/stair keep-outs. `others` is the current item list.
  */
+function hungOverlapsWindow(it, rooms, WS) {
+  if (!it || !isWallHungType(it.type)) return false;
+  const r = itemRect(it);
+  const story = itemStory(it);
+  for (const w of (WS && WS.win) || []) {
+    if (wallStory(w) !== story) continue;
+    const wr0 = Math.min(w[0], w[2]), wr1 = Math.min(w[1], w[3]), wr2 = Math.max(w[0], w[2]), wr3 = Math.max(w[1], w[3]);
+    const horiz = (wr2 - wr0) >= (wr3 - wr1);
+    const along = horiz ? (Math.min(r[2], wr2) - Math.max(r[0], wr0)) : (Math.min(r[3], wr3) - Math.max(r[1], wr1));
+    const mid = horiz ? (r[1] + r[3]) / 2 : (r[0] + r[2]) / 2;
+    const wmid = horiz ? (wr1 + wr3) / 2 : (wr0 + wr2) / 2;
+    if (along > 0.25 && Math.abs(mid - wmid) < 1.15) return true;
+  }
+  return false;
+}
+
 export function itemViolation(it, rooms, WS, others, ctx) {
   if (!it) return null;
+  if (isWallHungType(it.type) && hungOverlapsWindow(it, rooms, WS)) {
+    return { kind: 'window', message: `wall item '${it.type}' overlaps a window` };
+  }
   if (isLockedItem(it) || isNonBlockingType(it.type)) return null;
   if ((it.z || 0) > 7.5 && it.story !== 2) return null;
   if (SURFACE.has(it.type)) return null;

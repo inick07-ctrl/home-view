@@ -10,15 +10,32 @@ export function makeWalls() {
     a -= half; b += half; // overlap corners
     const R = (s, e) => horiz ? [s, c - half, e, c + half] : [c - half, s, c + half, e];
     const ops = [];
-    for (const d of o.doors || []) ops.push({ s: d[0], e: d[1], kind: 'door', top: d[2] ?? 7 });
-    for (const w of o.windows || []) ops.push({ s: w[0], e: w[1], kind: 'win', sill: w[2] ?? 3, head: w[3] ?? 7 });
+    for (const d of o.doors || []) {
+      const extra = (d[3] && typeof d[3] === 'object') ? d[3] : (d.opts || {});
+      ops.push({ s: d[0], e: d[1], kind: 'door', top: d[2] ?? 7, garage: !!(d.garage || extra.garage), style: d.style || extra.style, panels: d.panels || extra.panels, opts: extra });
+    }
+    for (const w of o.windows || []) {
+      const extra = (w[4] && typeof w[4] === 'object') ? w[4] : (w.opts || {});
+      ops.push({ s: w[0], e: w[1], kind: 'win', sill: w[2] ?? 3, head: w[3] ?? 7, opts: extra });
+    }
     ops.sort((p, q) => p.s - q.s);
     let cur = a;
     const solid = (s, e) => { if (e - s > 0.01) (ext ? W.ext : W.int).push(h ? [...R(s, e), h] : R(s, e)); };
     for (const op of ops) {
       solid(cur, op.s);
-      if (op.kind === 'door') W.door.push([...R(op.s, op.e), op.top, h ?? null, ext ? 1 : 0]);
-      else W.win.push([...R(op.s, op.e), op.sill, op.head, h ?? null]);
+      if (op.kind === 'door') {
+        const rec = [...R(op.s, op.e), op.top, h ?? null, ext ? 1 : 0];
+        const opts = { ...(op.opts || {}) };
+        if (op.garage) opts.garage = true;
+        if (op.style) opts.style = op.style;
+        if (op.panels) opts.panels = op.panels;
+        if (Object.keys(opts).length) rec.push(opts);
+        W.door.push(rec);
+      } else {
+        const rec = [...R(op.s, op.e), op.sill, op.head, h ?? null];
+        if (op.opts && Object.keys(op.opts).length) rec.push({ ...op.opts });
+        W.win.push(rec);
+      }
       cur = op.e;
     }
     solid(cur, b);
