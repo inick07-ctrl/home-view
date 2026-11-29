@@ -211,7 +211,11 @@ export function addSecondFloor(M, items = []) {
 
   const WS = M.walls || (M.walls = { ext: [], int: [], win: [], door: [], counter: [] });
   for (const kind of ['ext', 'int', 'win', 'door', 'counter']) {
-    const src = (WS[kind] || []).filter((w) => wallStory(w) === 1 && overlapsRoom(w, mains, kind === 'ext' || kind === 'win' ? 0.6 : 0.35));
+    // Exterior walls and their windows/doors sit on the room edge plus the wall thickness (up to ~1.2 ft
+    // outside the room rectangle). Use the same reach for both so a copied window always gets the wall
+    // pieces around it (a smaller reach for walls than windows left Floor 2 frames floating in the air).
+    const reach = kind === 'ext' || kind === 'win' ? 1.3 : 0.35;
+    const src = (WS[kind] || []).filter((w) => wallStory(w) === 1 && overlapsRoom(w, mains, reach));
     // Don't copy garage-only exterior bits that don't touch a heated room — already filtered by overlapsRoom(mains).
     const extra = src.map((w) => copySeg(w, 2, z));
     WS[kind] = (WS[kind] || []).concat(extra);
@@ -295,3 +299,85 @@ export function storyFromZ(z, M) {
 }
 
 export const GHOST_OPACITY = 0.22;
+
+// ---------------------------------------------------------------------------
+// Phantom Floor 2 repair.
+// Before this fix the viewer's "Add Floor 2" button ran with one tap (no confirm)
+// and the result was saved to the device (and to saved projects). One-story homes
+// then loaded with a full copy of the first floor stacked on top. A Floor 2 that the
+// user really wants is flagged with layout.floor2User = true (set only after a
+// confirmed add). Anything else that is still an untouched copy of Floor 1 is removed.
+// ---------------------------------------------------------------------------
+const NEAR = (a, b, t = 0.06) => Math.abs((+a) - (+b)) <= t;
+
+function baseName(name) {
+  return String(name || '').replace(/^upstairs\s+/i, '').replace(/\s+\d+$/, '').trim().toLowerCase();
+}
+
+/** True when every Floor 2 room is an unedited copy of a Floor 1 room (same rectangle, same base name). */
+export function floor2IsUntouchedCopy(rooms) {
+  const list = rooms || [];
+  const f2 = list.filter((r) => roomStory(r) === 2);
+  if (!f2.length) return true;
+  const f1 = list.filter((r) => roomStory(r) !== 2);
+  return f2.every((r) => f1.some((o) => NEAR(o[3], r[3]) && NEAR(o[4], r[4]) && NEAR(o[5], r[5]) && NEAR(o[6], r[6])
+    && (baseName(o[0]) === baseName(r[0]) || String(r[0] || '').toLowerCase() === String(o[0] || '').toLowerCase()
+      || (!String(o[0] || '').trim() && /^(upstairs\s+)?room(\s+\d+)?$/i.test(String(r[0] || '').trim())))));
+}
+
+function itemIsFloor2(it) {
+  return !!(it && (it.story === 2 || it.story === '2' || it.level === 'floor2' || it.floorLevel === 2));
+}
+
+function isAutoFloorStair(it) {
+  return !!(it && it.linksFloors && it.type === 'stairStraight' && it.dir === 'up' && (it.story === 1 || it.story == null)
+    && it.variant === 'oak' && it.rail === 'black');
+}
+
+/**
+ * Heal a saved layout. Returns { layout, healed, kept, reason }.
+ * - source: the built-in / uploaded model the layout belongs to. A model that ships with its own
+ *   Floor 2 is left alone.
+ */
+export function healPhantomFloor2(layout, source) {
+  if (!layout || typeof layout !== 'object') return { layout, healed: false };
+  if (source && hasFloor2(source)) return { layout, healed: false, native: true };
+  const rooms = Array.isArray(layout.rooms) ? layout.rooms : null;
+  const walls = layout.walls && typeof layout.walls === 'object' ? layout.walls : null;
+  const items = Array.isArray(layout.items) ? layout.items : null;
+  const f2Rooms = rooms ? rooms.filter((r) => roomStory(r) === 2) : [];
+  const kinds = ['ext', 'int', 'win', 'door', 'counter'];
+  const f2Walls = walls ? kinds.reduce((n, k) => n + (walls[k] || []).filter((w) => wallStory(w) === 2).length, 0) : 0;
+  const f2Items = items ? items.filter((it) => itemIsFloor2(it) || it.linksFloors).length : 0;
+  if (!f2Rooms.length && !f2Walls && !f2Items) {
+    if (layout.floor2User) { const out = { ...layout }; delete out.floor2User; return { layout: out, healed: false }; }
+    return { layout, healed: false };
+  }
+  if (f2Rooms.length && layout.floor2User) return { layout, healed: false, kept: true, reason: 'user-added' };
+  if (f2Rooms.length && !floor2IsUntouchedCopy(rooms)) {
+    // The user edited Floor 2 rooms: that is a real second floor, keep it and mark it.
+    return { layout: { ...layout, floor2User: true }, healed: false, kept: true, reason: 'edited' };
+  }
+  const out = { ...layout };
+  delete out.floor2User;
+  if (rooms) out.rooms = rooms.filter((r) => roomStory(r) !== 2);
+  if (walls) {
+    out.walls = { ...walls };
+    for (const k of kinds) if (Array.isArray(walls[k])) out.walls[k] = walls[k].filter((w) => wallStory(w) !== 2);
+  }
+  if (items) {
+    out.items = [];
+    for (const it of items) {
+      if (itemIsFloor2(it) || isAutoFloorStair(it)) continue;
+      if (it && it.linksFloors) {
+        const c = { ...it };
+        delete c.linksFloors;
+        c._healStair = true; // engine swaps in the model's own stair settings
+        out.items.push(c);
+        continue;
+      }
+      out.items.push(it);
+    }
+  }
+  return { layout: out, healed: true, reason: f2Rooms.length ? 'phantom-copy' : 'orphan-floor2-parts' };
+}

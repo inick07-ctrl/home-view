@@ -116,6 +116,45 @@ function copyRepeat(from, to) {
   to.rotation = from.rotation || 0;
 }
 
+/** Soft, low-frequency light/dark patches over the lawn so the tiled grass texture does not read as a
+ *  flat, blocky carpet (the 10 ft tile repeat was obvious from the 3D overview). Pure shader tint: no
+ *  extra geometry, works on phones. */
+let lawnMacroTex = null;
+function lawnMacro() {
+  if (lawnMacroTex) return lawnMacroTex;
+  const s = 128, c = document.createElement('canvas'); c.width = c.height = s;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgb(128,128,128)'; g.fillRect(0, 0, s, s);
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 70; i++) {
+    const x = rnd() * s, y = rnd() * s, r = 10 + rnd() * 26, v = rnd() > 0.5 ? 255 : 0;
+    for (const [ox, oy] of [[0, 0], [s, 0], [-s, 0], [0, s], [0, -s]]) { // seamless wrap
+      const grd = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      grd.addColorStop(0, `rgba(${v},${v},${v},0.34)`); grd.addColorStop(1, `rgba(${v},${v},${v},0)`);
+      g.fillStyle = grd; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+    }
+  }
+  lawnMacroTex = new THREE.CanvasTexture(c);
+  lawnMacroTex.wrapS = lawnMacroTex.wrapT = THREE.RepeatWrapping;
+  return lawnMacroTex;
+}
+function addLawnVariation(mat) {
+  if (!mat || mat.userData?.lawnMacro) return;
+  mat.userData.lawnMacro = true;
+  const tex = lawnMacro();
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.lawnMacro = { value: tex };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vLawnUv;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvLawnUv = uv * 7.0;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D lawnMacro;\nvarying vec2 vLawnUv;')
+      .replace('#include <map_fragment>', '#include <map_fragment>\n{ float m = texture2D(lawnMacro, vLawnUv).r; float f = texture2D(lawnMacro, vLawnUv * 4.3 + 0.37).r;\n  diffuseColor.rgb *= mix(vec3(0.80, 0.88, 0.78), vec3(1.10, 1.08, 0.94), clamp(m * 0.75 + f * 0.25, 0.0, 1.0)); }');
+  };
+  mat.customProgramCacheKey = () => 'lawn-macro-v1';
+  mat.needsUpdate = true;
+}
+
 export function installRenderQuality({ renderer, scene, camera, sun, hemi, amb, ground, MAT, TEX }) {
   const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy?.() || 8);
 
@@ -155,6 +194,7 @@ export function installRenderQuality({ renderer, scene, camera, sun, hemi, amb, 
     old.dispose?.();
   }
   ground?.material && (ground.receiveShadow = true);
+  if (ground?.material) addLawnVariation(ground.material);
 
   // Physical glass (transmission is toggled with quality).
   {

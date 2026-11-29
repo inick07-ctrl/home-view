@@ -130,7 +130,9 @@ export function sanitizeLayout(raw) {
   const wallDecor = raw.wallDecor === true;
   const stairs = raw.stairs !== false;
   if (!items && !rooms && !walls && !roofs && !finishes && !planInfo && !raw.wallDecor && raw.stairs == null) return null;
-  return { version: Math.max(1, Math.min(3, Math.floor(+raw.version) || 1)), items, rooms, walls, roofs, finishes, deleted, planInfo, wallDecor, stairs };
+  const out = { version: Math.max(1, Math.min(3, Math.floor(+raw.version) || 1)), items, rooms, walls, roofs, finishes, deleted, planInfo, wallDecor, stairs };
+  if (raw.floor2User === true) out.floor2User = true; // Floor 2 confirmed by the user (see story.js healPhantomFloor2)
+  return out;
 }
 const COLOR_RX = /^(wood:)?#[0-9a-f]{6}$/i;
 function sanitizeFinishes(f) {
@@ -244,6 +246,7 @@ export function mountPlanEditor(ctrl) {
       planInfo: (ctrl.getLayout && ctrl.getLayout()?.planInfo) || (typeof window !== 'undefined' && window.app?.getPlanSnapshot?.()?.planInfo) || undefined,
       wallDecor: !!(ctrl.getWallDecor && ctrl.getWallDecor()),
       stairs: !(ctrl.getStairs && ctrl.getStairs() === false),
+      floor2User: !!(ctrl.getFloor2User && ctrl.getFloor2User()),
     };
   }
   function pushUndo() {

@@ -7,13 +7,13 @@ import REGISTRY from './models/registry.js';
 import { parcelDefaults, lotStats, formatLotArea, worldRings, buildableRings, xfHouse, houseFromWorld } from '../js/parcel.js';
 import { sanitizeWalls, clipCounters, autoFurnish, dressRooms, installFurniture, buildItemMesh, makeItem, itemRect, clearanceHit, isCoveredPorch, isPorchLike, isCirculationName, isWallHungType, wallRefMatches, wallStillExists, snapWallDecor, hangOnInteriorWall, CATALOG as ITEM_CATALOG, setStoneTopSource, setCarpetSource } from './furniture.js';
 import { solveLayout, validateLayout, itemBlocksCirculation } from './furniture-layout.js';
-import { mountPlanEditor, cloneWalls, cloneRooms, cloneItems, cloneRoofs, loadLocalLayout, sanitizeLayout } from './plan-editor.js';
+import { mountPlanEditor, cloneWalls, cloneRooms, cloneItems, cloneRoofs, loadLocalLayout, saveLocalLayout, sanitizeLayout } from './plan-editor.js';
 import { createWalkAudio } from './walk-audio.js';
 import { mountPlanExport, setPlan2d, openExportDialog, exportPlansPdf, buildPlanSvgSet, loadPlanInfo, savePlanInfo } from './plan-export.js';
 import { installRenderQuality, isCoarseDevice, readQualityMode, writeQualityMode, startingLevel } from './render-quality.js';
 import { parseFacing, facingBearing, modelAzimuthForCompass, solarPosition, solarHourFromSlider, sliderFromSolarHour, formatSolarHour, seasonDate, sunArcSamples, seasonLabel, resolveObserver, DAYLIGHT_END, DEFAULT_FACING, SEASONS, isoDate, parseISODate } from './sun-path.js';
 import { FLOOR_CATALOG, resolveFloorId, floorRotDeg, floorMaterial, floorScale, clearFloorMaterialCache } from './flooring.js';
-import { SLAB, VIEW, storyHeight, floor2Z, roomStory, roomZ, wallStory, wallZ, wallOpts, itemStory, hasFloor2, roomsOnStory, segsOnStory, tagWall, addSecondFloor, removeSecondFloor, roomAtStory, storyFromZ, GHOST_OPACITY } from './story.js';
+import { SLAB, VIEW, storyHeight, floor2Z, roomStory, roomZ, wallStory, wallZ, wallOpts, itemStory, hasFloor2, roomsOnStory, segsOnStory, tagWall, addSecondFloor, removeSecondFloor, roomAtStory, storyFromZ, GHOST_OPACITY, healPhantomFloor2 } from './story.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('c');
@@ -953,6 +953,7 @@ function applyEnglishCountry(kit, st, H, WS) {
 
 // ---------- plan edit / furniture layout ----------
 let planOriginal = null;
+let lastFloor2Heal = null;
 let activeLayout = null;
 let currentItems = [];
 let itemsGroup = null;
@@ -983,9 +984,19 @@ function modelWithLayout(source, layout) {
 function currentPlanId() {
   return SRC.kind === 'project' ? 'p:' + SRC.id : SRC.kind === 'share' ? 's:' + SRC.token : 'ex:' + (currentId || 'default');
 }
+function layoutStoreKey() {
+  return SRC.kind === 'project' ? 'project:' + SRC.id : SRC.kind === 'share' ? 'share:' + SRC.token : 'example:' + (currentId || 'default');
+}
 function layoutFromStorage() {
-  const saved = loadLocalLayout(SRC.kind === 'project' ? 'project:' + SRC.id : SRC.kind === 'share' ? 'share:' + SRC.token : 'example:' + (currentId || 'default'));
-  return sanitizeLayout(saved);
+  return sanitizeLayout(loadLocalLayout(layoutStoreKey()));
+}
+/** After a phantom Floor 2 was removed on load, write the repaired plan back so it stays fixed. */
+function persistFloor2Heal() {
+  if (!lastFloor2Heal || SRC.kind === 'share') return;
+  lastFloor2Heal = null;
+  const L = captureLayout();
+  saveLocalLayout(layoutStoreKey(), L);
+  if (SRC.kind === 'project') saveLayoutRemote(L).catch(() => {});
 }
 function wallsOnRoom(WS, room, slack = 0.6) {
   const R = [room[3] - slack, room[4] - slack, room[5] + slack, room[6] + slack];
@@ -1004,7 +1015,7 @@ function wallsOnRoom(WS, room, slack = 0.6) {
 }
 function translateSeg(w, dx, dy) { w[0] += dx; w[1] += dy; w[2] += dx; w[3] += dy; }
 function captureLayout() {
-  activeLayout = { version: 3, items: cloneItems(currentItems), rooms: cloneRooms(M.rooms), walls: cloneWalls(M.walls), roofs: cloneRoofs(M.roofs), finishes: JSON.parse(JSON.stringify(finishes || {})), deleted: JSON.parse(JSON.stringify(deletedRooms || [])), planInfo: { ...((activeLayout && activeLayout.planInfo) || {}), houseFacing, sunSeason, sunDate: sunDateISO }, wallDecor: !!wallDecorOn, stairs: stairsOn !== false };
+  activeLayout = { version: 3, items: cloneItems(currentItems), rooms: cloneRooms(M.rooms), walls: cloneWalls(M.walls), roofs: cloneRoofs(M.roofs), finishes: JSON.parse(JSON.stringify(finishes || {})), deleted: JSON.parse(JSON.stringify(deletedRooms || [])), planInfo: { ...((activeLayout && activeLayout.planInfo) || {}), houseFacing, sunSeason, sunDate: sunDateISO }, wallDecor: !!wallDecorOn, stairs: stairsOn !== false, floor2User: !!(M.floor2User && hasFloor2(M)) };
   return activeLayout;
 }
 function rebuildPlan() {
@@ -2490,21 +2501,41 @@ function addRoomOp(x0, y0, w, d) {
 function addPorchPosts(kit, model) {
   if (!kit || typeof kit.block !== 'function') return;
   const rooms = model.rooms || [];
-  const post = (x, y, h = 8.2) => kit.block(x - 0.28, y - 0.28, x + 0.28, y + 0.28, 0, h, '#d8c8a8', { solid: true });
+  // keep: true — kit.block drops thin full-height blocks on covered porches (that rule removes the
+  // model's hand-placed columns so these posts replace them); without it these posts were dropped too.
+  const post = (x, y, h = 8.2) => kit.block(x - 0.28, y - 0.28, x + 0.28, y + 0.28, 0, h, '#d8c8a8', { solid: true, keep: true });
+  // Door / step approach spans along a porch edge: posts slide out of them so entries stay clear.
+  const approachSpans = (r, horizEdge) => {
+    const spans = [];
+    for (const d of (model.walls?.door || [])) {
+      if (wallStory(d) === 2) continue;
+      const dx0 = Math.min(d[0], d[2]), dx1 = Math.max(d[0], d[2]), dy0 = Math.min(d[1], d[3]), dy1 = Math.max(d[1], d[3]);
+      const near = dx1 >= r[3] - 0.8 && dx0 <= r[5] + 0.8 && dy1 >= r[4] - 0.8 && dy0 <= r[6] + 0.8;
+      if (!near) continue;
+      const dHoriz = (dx1 - dx0) >= (dy1 - dy0);
+      if (dHoriz !== horizEdge) continue;
+      spans.push(horizEdge ? [dx0, dx1] : [dy0, dy1]);
+    }
+    for (const g of (railGaps || [])) { // front steps / landings recorded by kit.block
+      const near = g.x1 >= r[3] - 1.5 && g.x0 <= r[5] + 1.5 && g.y1 >= r[4] - 1.5 && g.y0 <= r[6] + 1.5;
+      if (near) spans.push(horizEdge ? [g.x0, g.x1] : [g.y0, g.y1]);
+    }
+    return spans;
+  };
   const shared = (room, side) => {
     for (const o of rooms) {
       if (o === room || (o[7] && o[7].outside)) continue;
       const ox0 = o[3], oy0 = o[4], ox1 = o[5], oy1 = o[6];
-      if (side === 'n' && Math.abs(room[4] - oy1) < 0.7) {
+      if (side === 'n' && Math.abs(room[4] - oy1) < 1.6) {
         if (Math.min(room[5], ox1) - Math.max(room[3], ox0) > 1) return true;
       }
-      if (side === 's' && Math.abs(room[6] - oy0) < 0.7) {
+      if (side === 's' && Math.abs(room[6] - oy0) < 1.6) {
         if (Math.min(room[5], ox1) - Math.max(room[3], ox0) > 1) return true;
       }
-      if (side === 'w' && Math.abs(room[3] - ox1) < 0.7) {
+      if (side === 'w' && Math.abs(room[3] - ox1) < 1.6) {
         if (Math.min(room[6], oy1) - Math.max(room[4], oy0) > 1) return true;
       }
-      if (side === 'e' && Math.abs(room[5] - ox0) < 0.7) {
+      if (side === 'e' && Math.abs(room[5] - ox0) < 1.6) {
         if (Math.min(room[6], oy1) - Math.max(room[4], oy0) > 1) return true;
       }
     }
@@ -2530,6 +2561,20 @@ function addPorchPosts(kit, model) {
     if (!shared(r, 'e')) addLine(x1 - inset, y0 + inset, x1 - inset, y1 - inset);
     // corners always if any free edge
     const seen = new Set();
+    const hSpans = approachSpans(r, true), vSpans = approachSpans(r, false);
+    for (let i = 0; i < pts.length; i++) {
+      let [x, y] = pts[i];
+      const onH = Math.abs(y - (y0 + inset)) < 0.01 || Math.abs(y - (y1 - inset)) < 0.01;
+      const onV = Math.abs(x - (x0 + inset)) < 0.01 || Math.abs(x - (x1 - inset)) < 0.01;
+      const cornerish = onH && onV;
+      if (!cornerish && onH) for (const [s0, s1] of hSpans) {
+        if (x > s0 - 0.7 && x < s1 + 0.7) x = (x - s0 < s1 - x) ? Math.max(x0 + inset, s0 - 0.8) : Math.min(x1 - inset, s1 + 0.8);
+      }
+      if (!cornerish && onV) for (const [s0, s1] of vSpans) {
+        if (y > s0 - 0.7 && y < s1 + 0.7) y = (y - s0 < s1 - y) ? Math.max(y0 + inset, s0 - 0.8) : Math.min(y1 - inset, s1 + 0.8);
+      }
+      pts[i] = [x, y];
+    }
     for (const [x, y] of pts) {
       const key = x.toFixed(2) + ',' + y.toFixed(2);
       if (seen.has(key)) continue;
@@ -2981,8 +3026,11 @@ function openingHasHost(opening, WS, pad = 0.35) {
     const midX = Math.abs(((ax0 + ax1) / 2) - ((bx0 + bx1) / 2));
     return (midY <= 0.55 && overlapX) || (midX <= 0.55 && overlapY);
   };
-  const solids = [...(WS.ext || []), ...(WS.int || [])];
-  const links = [...solids, ...(WS.win || []), ...(WS.door || [])];
+  // Story-aware: a Floor 2 window is never "held up" by a Floor 1 wall (that left frames floating in the air).
+  const st = wallStory(opening);
+  const same = (w) => wallStory(w) === st;
+  const solids = [...(WS.ext || []), ...(WS.int || [])].filter(same);
+  const links = [...solids, ...(WS.win || []), ...(WS.door || [])].filter(same);
   const seen = new Set();
   const q = [opening];
   seen.add(opening);
@@ -3232,6 +3280,7 @@ function ensureEditor() {
     garageSize: garageSizeOp, addGarageDoor: addGarageDoorOp, garageWallInfo: (k, i) => !!garageWallInfo(k, i),
     getFinishes: () => finishes, setFinishes: setFinishesOp, hwFinishes: HW_FINISHES,
     getLevel: () => currentLevel, setLevel, hasFloor2: () => hasFloor2(M),
+    getFloor2User: () => !!(M && M.floor2User && hasFloor2(M)),
     addFloor2: addFloor2Op, removeFloor2: removeFloor2Op,
     getDeleted: () => deletedRooms,
     highlightDoor: (i) => highlightSel(i == null ? null : { kind: 'wall', wallKind: 'door', index: i }),
@@ -3259,8 +3308,20 @@ function buildModel(model, opts = {}) {
   if (!planOriginal || planOriginal.source !== srcModel && !opts.layout) {
     /* snapshot is set by the loader */
   }
-  const layout = opts.layout || activeLayout;
+  let layout = opts.layout || activeLayout;
+  // Heal saved plans that picked up a phantom Floor 2 (an untouched copy of Floor 1 that was added by a
+  // single tap before Add Floor 2 asked for confirmation). Real, user-confirmed second floors are kept.
+  {
+    const healRes = healPhantomFloor2(layout, srcModel.rooms ? srcModel : model);
+    lastFloor2Heal = healRes.healed ? (healRes.reason || 'healed') : null;
+    if (healRes.layout !== layout) {
+      layout = healRes.layout;
+      if (opts.layout) opts.layout = layout;
+      activeLayout = layout;
+    }
+  }
   M = modelWithLayout(srcModel.rooms ? srcModel : model, layout);
+  M.floor2User = !!(layout && layout.floor2User && hasFloor2(M));
   if (M.walls) pruneOrphanOpenings(M.walls);
   finishes = (layout && layout.finishes && typeof layout.finishes === 'object') ? JSON.parse(JSON.stringify(layout.finishes)) : {};
   deletedRooms = (layout && Array.isArray(layout.deleted)) ? JSON.parse(JSON.stringify(layout.deleted)) : [];
@@ -3827,6 +3888,18 @@ function buildModel(model, opts = {}) {
       }
     }
   } else currentItems = cloneItems(defaultItems);
+  if (currentItems.some((it) => it && it._healStair)) {
+    // A stair that a phantom Floor 2 had re-tagged: put back the model's own stair settings.
+    currentItems = currentItems.map((it) => {
+      if (!it || !it._healStair) return it;
+      const def = defaultItems.find((d) => ITEM_CATALOG[d.type]?.stair && Math.hypot(d.x - it.x, d.y - it.y) < 5);
+      if (def) return { ...cloneItems([def])[0], id: it.id };
+      const c = { ...it };
+      delete c._healStair;
+      if (c.levelH != null && Math.abs(+c.levelH - floor2Z(M)) < 0.3) { delete c.level; delete c.levelH; delete c.open; }
+      return c;
+    });
+  }
   if (layout && Object.prototype.hasOwnProperty.call(layout, 'wallDecor')) wallDecorOn = !!layout.wallDecor;
   if (layout && Object.prototype.hasOwnProperty.call(layout, 'stairs')) stairsOn = layout.stairs !== false;
   else if (!layout) stairsOn = true;
@@ -3835,7 +3908,7 @@ function buildModel(model, opts = {}) {
   if (wallDecorOn) currentItems = pruneOrphanWallDecor(currentItems, WS);
   dressItems = dressRooms(M, WS, currentItems, currentStyle, { wallDecor: wallDecorOn }) || [];
   ({ currentItems, dressItems, defaultItems } = applyFurnitureSolver(M.rooms, WS, currentItems, dressItems, defaultItems));
-  activeLayout = { version: 3, items: cloneItems(currentItems), rooms: cloneRooms(M.rooms), walls: cloneWalls(M.walls), roofs: cloneRoofs(M.roofs), finishes: JSON.parse(JSON.stringify(finishes || {})), deleted: JSON.parse(JSON.stringify(deletedRooms || [])), planInfo: { ...((activeLayout && activeLayout.planInfo) || {}), houseFacing, sunSeason, sunDate: sunDateISO }, wallDecor: !!wallDecorOn, stairs: stairsOn !== false };
+  activeLayout = { version: 3, items: cloneItems(currentItems), rooms: cloneRooms(M.rooms), walls: cloneWalls(M.walls), roofs: cloneRoofs(M.roofs), finishes: JSON.parse(JSON.stringify(finishes || {})), deleted: JSON.parse(JSON.stringify(deletedRooms || [])), planInfo: { ...((activeLayout && activeLayout.planInfo) || {}), houseFacing, sunSeason, sunDate: sunDateISO }, wallDecor: !!wallDecorOn, stairs: stairsOn !== false, floor2User: !!(M.floor2User && hasFloor2(M)) };
   buildFloors();
   refreshItems();
   applyTimeOfDay();
@@ -3852,6 +3925,7 @@ function buildModel(model, opts = {}) {
   try { dispatchEvent(new CustomEvent('peakstead-plan-changed')); } catch {}
   stripOpeningTrim();
   ensureEditor();
+  persistFloor2Heal();
   syncAreaUi(M);
 
   // roofs
@@ -4446,6 +4520,7 @@ function setRoof(v) {
   if (ceilings) ceilings.visible = v;
   if (itemsGroup) itemsGroup.traverse((o) => { if (o.userData && o.userData.mount === 'roof') o.visible = !!v; });
   setBtn('bRoof', v);
+  { const vt = $('viewToggle'); if (vt) { vt.textContent = v ? 'Show interior' : 'Show exterior'; vt.setAttribute('aria-pressed', v ? 'true' : 'false'); } }
   if (v && cutOn) setCut(false);
   if (typeof applyViewMode === 'function') applyViewMode();
 }
@@ -4549,6 +4624,12 @@ function pickDoor(ndc) {
 function setCut(v) { cutOn = v; if (wallsCut) { wallsCut.visible = v; wallsFull.visible = !v; } if (doorsGroup) doorsGroup.visible = !v || editMode; syncWindows(); setBtn('bCut', v); if (v && roofOn) setRoof(false); }
 function setPlan(v) { planOn = v; if (planOverlay) planOverlay.visible = v; setBtn('bPlan', v); }
 $('bRoof').onclick = () => setRoof(!roofOn);
+// One-tap Interior / Exterior switch that stays on screen (also on phones with the panel collapsed
+// and in view-only share links): roof off shows the furnished rooms, roof on shows the finished house.
+if ($('viewToggle')) $('viewToggle').onclick = () => {
+  if (mode === 'top') setMode('orbit');
+  setRoof(!roofOn);
+};
 $('bLabels').onclick = () => setLabels(!labelsOn);
 $('bCut').onclick = () => setCut(!cutOn);
 if ($('bWindows')) $('bWindows').onclick = () => setWindowsMode(!winsMode);
@@ -5577,6 +5658,7 @@ function setModelUi(engine, hasRoof = true) {
   for (const id of ['bLabels', 'bCut', 'bPlan', 'bEdit', 'bItems', 'bWallDecor', 'bStairs', 'bDoors', 'bWindows', 'bSound', 'bPlan2d', 'bExportPlans']) if ($(id)) $(id).style.display = engine ? '' : 'none';
   if ($('editPlanBtn')) $('editPlanBtn').style.display = engine ? 'inline-flex' : 'none';
   if ($('bRoof')) $('bRoof').style.display = engine || hasRoof ? '' : 'none';
+  if ($('viewToggle')) $('viewToggle').classList.toggle('ready', !!(engine || hasRoof));
   if (engine && $('bPlan')) $('bPlan').style.display = M.planImage ? '' : 'none';
   if ($('styleWrap')) $('styleWrap').style.display = engine ? '' : 'none';
 }
@@ -6370,6 +6452,16 @@ function applyViewMode() {
   if (labels) layoutRoomLabels();
   if (roof && two && modeV === 'floor1') roof.visible = false;
   else if (roof && typeof roofOn !== 'undefined') roof.visible = !!roofOn && (modeV !== 'floor1' || !two);
+  // The story pass above sets mesh.visible on every mesh it touches. Ceilings and roof-mounted items
+  // follow the Roof toggle, so put them back; otherwise the flat ceilings cover the Top-down and
+  // Dollhouse views with a white lid.
+  if (typeof roofOn !== 'undefined') {
+    if (ceilings) {
+      ceilings.visible = !!roofOn;
+      if (roofOn && two && modeV !== 'whole') ceilings.traverse((o) => { if (o !== ceilings && o.isMesh) o.visible = visFor(o.userData.story) !== 'hide'; });
+    }
+    if (itemsGroup) itemsGroup.traverse((o) => { if (o.userData && o.userData.mount === 'roof') o.visible = !!roofOn; });
+  }
 }
 function roomsForView(id) {
   if (id === 'floor2') return roomsOnStory(M?.rooms || [], 2);
@@ -6397,6 +6489,8 @@ function setLevel(id) {
     const spot = nearestWalkable(cx, cy, 8) || [cx, cy];
     if (typeof setWalkPlan === 'function') setWalkPlan(spot[0], spot[1]);
     if (camera) camera.position.y = EYE + walkFloorZ;
+  } else if (mode === 'top') {
+    setMode('top'); // stay straight overhead when switching floors in the Top-down view
   } else if (window.app && typeof window.app.lookAtPlan === 'function') {
     window.app.lookAtPlan(cx, cy, Math.max(22, Math.max(x1 - x0, y1 - y0) * (id === 'whole' ? 1.15 : 0.9)), camH);
   }
@@ -6408,6 +6502,7 @@ function addFloor2Op() {
   const res = addSecondFloor(M, (currentItems || []).slice());
   if (!res.ok) return res;
   currentItems = res.items;
+  M.floor2User = true; // confirmed by the user: keep it through reloads
   captureLayout();
   currentLevel = 'floor2';
   rebuildPlan();
@@ -6418,6 +6513,7 @@ function removeFloor2Op() {
   if (!M) return { ok: false, why: 'no model' };
   const res = removeSecondFloor(M, (currentItems || []).slice());
   currentItems = res.items;
+  delete M.floor2User;
   currentLevel = 'main';
   captureLayout();
   rebuildPlan();

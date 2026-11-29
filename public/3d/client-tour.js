@@ -182,11 +182,13 @@ function renderLevels() {
   } else {
     bits.push('<button type="button" class="on" data-level="main">Floor 1</button>');
   }
-  if (canAdd) bits.push('<button type="button" data-add-floor2 class="primary">Add Floor 2</button>');
+  if (canAdd) bits.push('<button type="button" data-add-floor2>Add Floor 2</button>');
   wrap.innerHTML = bits.join('');
   wrap.onclick = (e) => {
     const add = e.target.closest('button[data-add-floor2]');
     if (add && window.app.addFloor2) {
+      // Never add a whole second story from a single stray tap: ask first.
+      if (!confirm('Add a second floor to this home? Floor 2 starts as a copy of the heated first-floor rooms, plus a staircase. You can edit or remove it later in Edit Plan.')) return;
       const res = window.app.addFloor2();
       if (res && !res.ok) alert(res.why || 'Could not add Floor 2');
       renderLevels();

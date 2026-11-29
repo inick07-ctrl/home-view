@@ -57,6 +57,10 @@
   #sf .sf-sub{font-size:11px;opacity:.82;margin-top:3px}
   #sf .sf-lot{font-size:11px;opacity:.9;margin-top:4px}
   #sf .sf-warn{font-size:11px;color:#f3c2bc;margin-top:4px;max-width:220px}
+  #viewToggle{position:fixed;left:12px;bottom:12px;bottom:max(12px,env(safe-area-inset-bottom));z-index:5;background:rgba(20,24,28,.78);color:#f4f1ea;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:9px 14px;font:600 13px/1.1 inherit;font-family:inherit;box-shadow:0 4px 18px rgba(0,0,0,.25);cursor:pointer;display:none}
+  #viewToggle.ready{display:block}
+  body.walk-mode #viewToggle{display:none}
+  @media (max-width:600px){#viewToggle{left:8px;bottom:max(8px,env(safe-area-inset-bottom));padding:8px 12px;font-size:12px}}
   body.walk-pad #sf{bottom:max(148px,calc(140px + env(safe-area-inset-bottom)))}
   @media (max-width:600px){#sf{right:8px;bottom:max(8px,env(safe-area-inset-bottom));padding:7px 10px;padding-right:max(10px,env(safe-area-inset-right))}#sf .sf-h{font-size:13px}#sf .sf-unit{font-size:11px}#sf .sf-sub{font-size:10px}}
   @media (max-width:600px){#hud{padding:8px 10px}#hud .sub{display:none}#help{font-size:11px}.label{font-size:10px;padding:1px 4px}.label small{font-size:9px}.label.minor{display:none}#hud h1{font-size:14px}.btns button{font-size:12px;padding:6px 8px}#north{width:76px}#north svg{width:68px;height:68px}#sunMeta{font-size:8px}}
@@ -297,6 +301,7 @@
   <div id="sponsorHud" class="sp-featured" hidden></div>
   <div id="help"></div>
 </div>
+<button type="button" id="viewToggle" title="Switch between the furnished interior (roof off) and the finished exterior (roof on)">Show exterior</button>
 <div id="sf" aria-label="Estimated square footage"><div class="sf-h"><span id="sfHeated">—</span> <span class="sf-unit">sf heated</span></div><div class="sf-sub" id="sfSub"></div><div class="sf-lot" id="sfLot" hidden></div><div class="sf-warn" id="lotWarn" hidden></div></div>
 <div id="north" title="Compass and sun path">
   <svg viewBox="-50 -50 100 100" aria-hidden="true">

@@ -2258,6 +2258,18 @@ export function autoFurnish(M, WS) {
   return items;
 }
 
+const COUNTER_ROOM_OK = /kitchen|pantry|bath|powder|\bwc\b|shower|lav|laundry|mud|utilit|bar\b|butler|scullery|wet|kitchenette|galley|cook|great|living\s*\/\s*kitchen/i;
+const COUNTER_ROOM_NO = /bed|closet|office|study|library|gym|hall|foyer|entry|storage|porch|patio|deck|terrace|garage|carport|secure|gun|den\b|nursery|media|theater|loft/i;
+export function counterRoomOk(rooms, x, y) {
+  const room = roomOfPoint(rooms, x, y);
+  if (!room) return true; // tiny homes / open plans without a room record: keep the model's cabinetry
+  if (room[7]?.outside || isPorchLike(room)) return false;
+  const n = String(room[0] || '');
+  if (COUNTER_ROOM_OK.test(n)) return true;
+  if (COUNTER_ROOM_NO.test(n)) return false;
+  return true;
+}
+
 export function installFurniture(kit, ctx) {
   const { rooms, WS, detected } = ctx;
   const origBlock = kit.block.bind(kit);
@@ -2265,6 +2277,10 @@ export function installFurniture(kit, ctx) {
   kit.block = (a, b, c, d, h0, h1, color, o = {}) => {
     if (looksLikeLooseFurniture(a, b, c, d, h0, h1, color, o)) return null;
     if (looksLikeCounter(a, b, c, d, h0, h1, color, o)) {
+      // Cabinet runs and islands only belong in rooms that have them. A counter-height block on a porch
+      // (rocking chairs, side tables), in a garage, bedroom, closet, office or hall is loose furniture
+      // drawn by the model, not cabinetry: drop it instead of turning it into an island.
+      if (!counterRoomOk(rooms, (a + c) / 2, (b + d) / 2)) return null;
       const w = Math.abs(c - a), depth = Math.abs(d - b);
       const rec = makeItem(w < 4 && depth < 4 && Math.min(w, depth) >= 1.8 ? 'island' : 'counter', {
         x: (a + c) / 2, y: (b + d) / 2,
