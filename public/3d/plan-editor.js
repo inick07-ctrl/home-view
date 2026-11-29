@@ -5,6 +5,8 @@ import {
   newItemId, roomOfPoint, isOutdoorItem, isPorchLike, isCoveredPorch,
   isWallHungType, snapWallDecor,
 } from './furniture.js';
+import { FLOOR_GROUPS, FLOOR_LIST, isFloorId, floorIsPlank } from './flooring.js';
+import { roomStory, hasFloor2, roomsOnStory } from './story.js';
 
 const STORE_PREFIX = 'peakstead-plan-v1:';
 
@@ -21,13 +23,16 @@ function el(tag, attrs = {}, kids = []) {
   return n;
 }
 
+function cloneSeg(r) {
+  return (r || []).map((v) => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : v));
+}
 export function cloneWalls(WS) {
   return {
-    ext: (WS.ext || []).map((r) => r.slice()),
-    int: (WS.int || []).map((r) => r.slice()),
-    win: (WS.win || []).map((r) => r.slice()),
-    door: (WS.door || []).map((r) => r.slice()),
-    counter: (WS.counter || []).map((r) => r.slice()),
+    ext: (WS.ext || []).map(cloneSeg),
+    int: (WS.int || []).map(cloneSeg),
+    win: (WS.win || []).map(cloneSeg),
+    door: (WS.door || []).map(cloneSeg),
+    counter: (WS.counter || []).map(cloneSeg),
   };
 }
 export function cloneRooms(rooms) {
@@ -142,6 +147,21 @@ function sanitizeFinishes(f) {
     const tiles = {};
     for (const k of ['backsplash', 'bathFloor', 'shower', 'floor']) if (typeof f.tiles[k] === 'string' && COLOR_RX.test(f.tiles[k])) tiles[k] = f.tiles[k];
     if (Object.keys(tiles).length) out.tiles = tiles;
+  }
+  if (typeof f.floorDefault === 'string' && isFloorId(f.floorDefault)) out.floorDefault = f.floorDefault;
+  if (typeof f.wetFloor === 'string' && isFloorId(f.wetFloor)) out.wetFloor = f.wetFloor;
+  if (f.roomFloors && typeof f.roomFloors === 'object') {
+    const rf = {};
+    for (const [k, v] of Object.entries(f.roomFloors).slice(0, 200)) if (isFloorId(v)) rf[String(k).slice(0, 60)] = v;
+    if (Object.keys(rf).length) out.roomFloors = rf;
+  }
+  if (f.floorRots && typeof f.floorRots === 'object') {
+    const rr = {};
+    for (const [k, v] of Object.entries(f.floorRots).slice(0, 200)) {
+      const n = +v;
+      if (Number.isFinite(n)) rr[String(k).slice(0, 60)] = ((n % 180) + 180) % 180;
+    }
+    if (Object.keys(rr).length) out.floorRots = rr;
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -387,6 +407,7 @@ export function mountPlanEditor(ctrl) {
     else if (tab === 'rooms') renderRooms(body);
     else if (tab === 'doors') renderDoors(body);
     else if (tab === 'colors') renderColors(body);
+    else if (tab === 'floors') renderFloors(body);
     else renderWalls(body);
   }
 
@@ -621,11 +642,44 @@ export function mountPlanEditor(ctrl) {
     ctrl.highlight(selected);
   }
 
+  function currentStory() {
+    const lv = ctrl.getLevel ? ctrl.getLevel() : 'main';
+    if (lv === 'floor2' || lv === 'upper') return 2;
+    if (lv === 'whole') return null;
+    return 1;
+  }
+  function renderFloorBar(body) {
+    const row = el('div', { class: 'row', id: 'floorBar' });
+    const two = !!(ctrl.hasFloor2 && ctrl.hasFloor2());
+    if (two) {
+      for (const [id, lab] of [['floor1', 'Floor 1'], ['floor2', 'Floor 2'], ['whole', 'Whole home']]) {
+        const b = el('button', { type: 'button', text: lab, class: (ctrl.getLevel && ctrl.getLevel()) === id ? 'on' : '' });
+        b.onclick = () => { if (ctrl.setLevel) ctrl.setLevel(id); render(); };
+        row.appendChild(b);
+      }
+    } else if (canEdit() && ctrl.addFloor2) {
+      row.appendChild(el('span', { text: 'This plan is one story.' }));
+      const add = el('button', { type: 'button', class: 'primary', text: 'Add Floor 2' });
+      add.onclick = () => {
+        if (!confirm('Add a second floor copied from the heated first-floor rooms, plus a staircase linking the two? You can edit rooms on Floor 2 after it is added.')) return;
+        pushUndo();
+        const res = ctrl.addFloor2();
+        if (!res || !res.ok) { alert((res && res.why) || 'Could not add Floor 2'); return; }
+        persist();
+        render();
+      };
+      row.appendChild(add);
+    }
+    if (row.childNodes.length) body.appendChild(row);
+  }
   function renderRooms(body) {
-    const rooms = ctrl.getRooms();
-    body.appendChild(el('p', { id: 'editHint', text: canEdit() ? 'Click any room in 3D and drag to move it. Drag a highlighted edge handle to stretch length or width, or type a dimension here. The stretched room keeps the space if it overlaps a neighbor (only the overlapping part of that room is clipped). Stretch stays inside the existing house — the exterior shell does not move. Furniture, walls, floors, and ceilings update; doors and windows on a moved wall go with it or come out if they no longer fit. You can also turn stairs off, or select a staircase and delete it (Undo brings it back).' : 'View only.' }));
+    const roomsAll = ctrl.getRooms();
+    const story = currentStory();
+    const rooms = story ? roomsAll.map((r, i) => [r, i]).filter(([r]) => roomStory(r) === story) : roomsAll.map((r, i) => [r, i]);
+    renderFloorBar(body);
+    body.appendChild(el('p', { id: 'editHint', text: canEdit() ? 'Click any room in 3D and drag to move it. Drag a highlighted edge handle to stretch length or width, or type a dimension here. The stretched room keeps the space if it overlaps a neighbor (only the overlapping part of that room is clipped). Stretch stays inside the existing house — the exterior shell does not move. Furniture, walls, floors, and ceilings update; doors and windows on a moved wall go with it or come out if they no longer fit. You can also turn stairs off, or select a staircase and delete it (Undo brings it back). Use Floor 1, Floor 2, or Whole home to switch layers.' : 'View only.' }));
     const list = el('div', { id: 'editList' });
-    rooms.forEach((r, i) => {
+    rooms.forEach(([r, i]) => {
       if (r[7]?.noLabel && !r[0]) return;
       const w = r[5] - r[3], d = r[6] - r[4], sf = Math.abs(w * d);
       const b = el('button', { class: 'item' + (selected?.kind === 'room' && selected.index === i ? ' on' : ''), type: 'button' });
@@ -638,12 +692,12 @@ export function mountPlanEditor(ctrl) {
       const box = el('div', { class: 'row', id: 'delRoomRow' });
       const sel = el('select', { id: 'delRoomSel', title: 'Pick a room to delete' });
       sel.appendChild(el('option', { value: '', text: 'Delete room by name…' }));
-      rooms.forEach((r, i) => { if (r[0]) sel.appendChild(el('option', { value: String(i), text: r[0] })); });
+      rooms.forEach(([r, i]) => { if (r[0]) sel.appendChild(el('option', { value: String(i), text: r[0] })); });
       if (selected?.kind === 'room') sel.value = String(selected.index);
       const go = el('button', { type: 'button', class: 'danger', id: 'delRoomBtn', text: 'Delete room' });
       go.onclick = () => {
         const i = sel.value === '' ? (selected?.kind === 'room' ? selected.index : -1) : +sel.value;
-        const r = rooms[i]; if (!r) return;
+        const r = roomsAll[i]; if (!r) return;
         if (!confirm(`Delete “${r[0] || 'Room'}”? Its floor, furniture and unshared walls go; shared walls stay and become exterior walls. Undo brings it back.`)) return;
         pushUndo(); ctrl.removeRoom(i); select(null); persist(); render();
       };
@@ -696,6 +750,31 @@ export function mountPlanEditor(ctrl) {
     pos.append(x, y);
     wrap.appendChild(el('label', { text: 'Origin (east, south, ft)' }));
     wrap.appendChild(pos);
+    const fin = ctrl.getFinishes ? ctrl.getFinishes() : {};
+    const curFloor = (room[7] && room[7].floorId) || (fin.roomFloors && fin.roomFloors[room[0]]) || '';
+    const fls = el('select', { id: 'roomFloor' });
+    fls.appendChild(el('option', { value: '', text: 'Default for this room' }));
+    for (const g of FLOOR_GROUPS) {
+      const og = el('optgroup', { label: g.name });
+      for (const f of FLOOR_LIST.filter((x) => x.group === g.id)) og.appendChild(el('option', { value: f.id, text: f.name }));
+      fls.appendChild(og);
+    }
+    fls.value = curFloor;
+    fls.onchange = () => {
+      if (!room[0]) return;
+      const patch = { roomFloors: { [room[0]]: fls.value || null } };
+      if (ctrl.setFinishes) { pushUndo(); ctrl.setFinishes(patch); persist(); render(); }
+    };
+    wrap.appendChild(el('label', { text: 'Flooring' }));
+    wrap.appendChild(fls);
+    const rotRow = el('div', { class: 'row' });
+    const rot0 = el('button', { type: 'button', text: 'Planks along depth', class: !((room[7] && room[7].floorRot) || (fin.floorRots && fin.floorRots[room[0]])) ? 'on' : '' });
+    const rot90 = el('button', { type: 'button', text: 'Planks along width', class: (((room[7] && room[7].floorRot) || (fin.floorRots && fin.floorRots[room[0]]) || 0) === 90) ? 'on' : '' });
+    rot0.onclick = () => { if (room[0] && ctrl.setFinishes) { pushUndo(); ctrl.setFinishes({ floorRots: { [room[0]]: 0 } }); persist(); render(); } };
+    rot90.onclick = () => { if (room[0] && ctrl.setFinishes) { pushUndo(); ctrl.setFinishes({ floorRots: { [room[0]]: 90 } }); persist(); render(); } };
+    rotRow.append(rot0, rot90);
+    wrap.appendChild(el('label', { text: 'Plank direction' }));
+    wrap.appendChild(rotRow);
     const nudges = el('div', { class: 'nudge' });
     for (const [lab, dx, dy] of [['W −1', -1, 0], ['E +1', 1, 0], ['N −1', 0, -1], ['S +1', 0, 1]]) {
       const b = el('button', { type: 'button', text: lab });
@@ -878,6 +957,66 @@ export function mountPlanEditor(ctrl) {
     body.appendChild(swatches(TILE_PALETTE, fin.tiles?.shower, (c) => setTile('shower', c), true));
     body.appendChild(el('label', { text: 'Other tiled floors (entry, laundry, mud)' }));
     body.appendChild(swatches(TILE_PALETTE, fin.tiles?.floor, (c) => setTile('floor', c), true));
+  }
+
+  function floorCards(selectedId, onPick, includeClear) {
+    const wrap = el('div', { class: 'floor-groups' });
+    for (const g of FLOOR_GROUPS) {
+      wrap.appendChild(el('h4', { text: g.name, class: 'floor-group-title' }));
+      const grid = el('div', { class: 'floor-grid' });
+      for (const f of FLOOR_LIST.filter((x) => x.group === g.id)) {
+        const b = el('button', { type: 'button', class: 'floor-card' + (selectedId === f.id ? ' on' : ''), title: f.note || f.name });
+        const sw = el('span', { class: 'floor-sw' }); sw.style.background = f.color || '#ddd';
+        b.append(sw, el('span', { class: 'floor-name', text: f.name }));
+        b.onclick = () => onPick(f.id);
+        grid.appendChild(b);
+      }
+      wrap.appendChild(grid);
+    }
+    if (includeClear) {
+      const clr = el('button', { type: 'button', class: 'sw-clear', text: 'Default (as designed)' });
+      clr.onclick = () => onPick(null);
+      wrap.appendChild(clr);
+    }
+    return wrap;
+  }
+
+  function renderFloors(body) {
+    const fin = ctrl.getFinishes ? ctrl.getFinishes() : {};
+    const ok = canEdit();
+    body.appendChild(el('p', { id: 'editHint', text: ok ? 'Pick a whole-house default, then override rooms. Baths, laundry, and mud rooms stay porcelain tile unless you change them. Wood, LVP, and laminate can run along width or depth.' : 'View only.' }));
+    if (!ok) return;
+    renderFloorBar(body);
+    body.appendChild(el('h3', { text: 'Whole-house default' }));
+    body.appendChild(el('small', { text: 'Used in living areas, bedrooms, and halls. Wet rooms stay tile unless you override them below.' }));
+    body.appendChild(floorCards(fin.floorDefault || '', (id) => {
+      pushUndo(); ctrl.setFinishes({ floorDefault: id || null }); persist(); render();
+    }, true));
+    body.appendChild(el('h3', { text: 'This room' }));
+    const rooms = ctrl.getRooms().filter((r) => r[0] && !r[7]?.outside);
+    const names = [...new Set(rooms.map((r) => r[0]))];
+    if (!names.length) return;
+    const rs = el('select', { id: 'floorRoom' });
+    for (const n of names) rs.appendChild(el('option', { value: n, text: n + (fin.roomFloors && fin.roomFloors[n] ? ' ●' : '') }));
+    const selRoom = selected?.kind === 'room' ? ctrl.getRooms()[selected.index]?.[0] : null;
+    rs.value = (renderFloors._room && names.includes(renderFloors._room)) ? renderFloors._room : (selRoom && names.includes(selRoom) ? selRoom : names[0]);
+    rs.onchange = () => { renderFloors._room = rs.value; render(); };
+    body.appendChild(rs);
+    const curRoom = rs.value;
+    const cur = (fin.roomFloors && fin.roomFloors[curRoom]) || '';
+    body.appendChild(floorCards(cur, (id) => {
+      renderFloors._room = curRoom;
+      pushUndo(); ctrl.setFinishes({ roomFloors: { [curRoom]: id || null } }); persist(); render();
+    }, true));
+    body.appendChild(el('label', { text: 'Plank direction for this room' }));
+    const rotRow = el('div', { class: 'row' });
+    const rot = (fin.floorRots && fin.floorRots[curRoom]) || 0;
+    const b0 = el('button', { type: 'button', text: 'Along depth', class: rot === 0 ? 'on' : '' });
+    const b90 = el('button', { type: 'button', text: 'Along width', class: rot === 90 ? 'on' : '' });
+    b0.onclick = () => { renderFloors._room = curRoom; pushUndo(); ctrl.setFinishes({ floorRots: { [curRoom]: 0 } }); persist(); render(); };
+    b90.onclick = () => { renderFloors._room = curRoom; pushUndo(); ctrl.setFinishes({ floorRots: { [curRoom]: 90 } }); persist(); render(); };
+    rotRow.append(b0, b90);
+    body.appendChild(rotRow);
   }
 
   function renderWalls(body) {
@@ -1401,6 +1540,7 @@ function buildDrawer() {
     el('button', { type: 'button', 'data-tab': 'walls', text: 'Walls' }),
     el('button', { type: 'button', 'data-tab': 'doors', text: 'Doors', title: 'Remove, restore, recolor doors; add or resize garage doors' }),
     el('button', { type: 'button', 'data-tab': 'colors', text: 'Colors', title: 'Wall paint, doors, cabinets, tiles, fixture & hardware finishes' }),
+    el('button', { type: 'button', 'data-tab': 'floors', text: 'Floors', title: 'Flooring type, wood species, stain, and plank direction' }),
   );
   d.append(header, tabs, el('div', { id: 'editBody' }), el('div', { id: 'editStatus', text: '' }));
   return d;

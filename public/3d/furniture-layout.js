@@ -20,6 +20,7 @@ import {
   circulationRects, hallwayMouthZones, isCirculationRoom, roomOpenings,
   makeItem,
 } from './furniture.js';
+import { roomStory, itemStory, roomAtStory, hasFloor2 } from './story.js';
 
 export const HALL_MOUTH_FT = 3;
 export const DOOR_CLEAR_FT = 3;
@@ -50,7 +51,8 @@ export function isNonBlockingType(type) {
 
 export function isFloorStanding(it) {
   if (!it || isNonBlockingType(it.type)) return false;
-  if ((it.z || 0) > 7.5) return false;
+  // Loft items (z > 7.5 without a Floor 2 tag) are not main-floor blockers.
+  if ((it.z || 0) > 7.5 && it.story !== 2) return false;
   if (SURFACE.has(it.type)) return false;
   return true;
 }
@@ -69,7 +71,12 @@ export function isLockedItem(it) {
   return false;
 }
 
-function roomAt(rooms, x, y) {
+function roomAt(rooms, x, y, z) {
+  if (typeof roomAtStory === 'function') {
+    const story = (z != null && z >= 8) ? 2 : 1;
+    const hit = roomAtStory(rooms, x, y, (z != null ? story : null));
+    if (hit) return hit;
+  }
   return (rooms || []).find((r) => x > r[3] && x < r[5] && y > r[4] && y < r[6]) || null;
 }
 
@@ -296,9 +303,9 @@ function hostsNear(it, list, maxDist = 2.2) {
 export function itemViolation(it, rooms, WS, others, ctx) {
   if (!it) return null;
   if (isLockedItem(it) || isNonBlockingType(it.type)) return null;
-  if ((it.z || 0) > 7.5) return null;
+  if ((it.z || 0) > 7.5 && it.story !== 2) return null;
   if (SURFACE.has(it.type)) return null;
-  const room = roomAt(rooms, it.x, it.y);
+  const room = roomAt(rooms, it.x, it.y, it.z);
   const outdoor = !!(room && (isPorchLike(room) || room[7]?.outside));
   if (outdoor && it.type === 'plant') return { kind: 'porch', message: 'plant on porch or outside' };
   if (isFloorStanding(it)) {
@@ -306,7 +313,7 @@ export function itemViolation(it, rooms, WS, others, ctx) {
       return { kind: 'hallway', message: `floor item '${it.type}' in circulation room '${room[0] || '(unnamed)'}'` };
     }
     const rect = itemRect(it);
-    const hit = clearanceHit(rect, rooms, WS, 0.05, outdoor ? { ignoreHall: true } : {});
+    const hit = clearanceHit(rect, rooms, WS, 0.05, { ...(outdoor ? { ignoreHall: true } : {}), story: it.story === 2 ? 2 : 1, z: it.z });
     if (!outdoor && hit?.kind === 'hallway') return { kind: 'hallway', message: `floor item '${it.type}' in a hallway, foyer, or hallway mouth` };
     if (hit?.kind === 'doorway') return { kind: 'doorway', message: `floor item '${it.type}' in a door clearance` };
     if (outdoor) return null;

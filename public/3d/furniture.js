@@ -4,6 +4,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { YARD_CATEGORIES, YARD_CATALOG } from './yard-items.js';
 import { FIREPLACE_CATEGORIES, FIREPLACE_CATALOG } from './fireplace-items.js';
 import { STAIR_CATEGORIES, STAIR_CATALOG } from './stair-items.js';
+import { roomStory, wallStory, roomsOnStory, filterWallsByStory } from './story.js';
 import { OUTBUILDING_CATEGORIES, OUTBUILDING_CATALOG } from './outbuilding-items.js';
 
 export const CATEGORIES = [
@@ -1695,6 +1696,7 @@ export function sanitizeWalls(WS, minLen = 0.08) {
 }
 
 function subtractDoorFromWall(wall, door) {
+  if (wallStory(wall) !== wallStory(door)) return [wall];
   const wr = [wall[0], wall[1], wall[2], wall[3]];
   const iv = intersect(wr, [door[0] - 0.04, door[1] - 0.04, door[2] + 0.04, door[3] + 0.04]);
   if (!iv || area(iv) < 0.12) return [wall];
@@ -1783,6 +1785,12 @@ function clipRect(rect, zone) {
 export function clearanceHit(rect, rooms, WS, margin = 0.1, opts = {}) {
   const r = [rect[0] + margin, rect[1] + margin, rect[2] - margin, rect[3] - margin];
   if (r[2] <= r[0] || r[3] <= r[1]) return { kind: 'tight' };
+  const multi = (rooms || []).some((rm) => roomStory(rm) === 2);
+  const story = opts.story != null ? opts.story : (opts.z != null ? (opts.z >= 8 ? 2 : 1) : (multi ? 1 : null));
+  if (story != null) {
+    rooms = roomsOnStory(rooms, story);
+    WS = filterWallsByStory(WS, story);
+  }
   if (!opts.ignoreHall) {
     for (const h of circulationRects(rooms, 0.15)) {
       const iv = intersect(r, h);
@@ -1967,13 +1975,18 @@ export function isOutdoorItem(type) {
   return !!t.outdoor || c === 'garage' || c === 'patio' || c === 'pool' || c === 'solar' || c === 'site' || c === 'outbuilding';
 }
 
-export function roomOfPoint(rooms, x, y) {
-
+export function roomOfPoint(rooms, x, y, story) {
+  const hits = [];
   for (const r of rooms || []) {
     if (r[7]?.outside) continue;
-    if (x >= r[3] && x <= r[5] && y >= r[4] && y <= r[6]) return r;
+    if (x >= r[3] && x <= r[5] && y >= r[4] && y <= r[6]) hits.push(r);
   }
-  return null;
+  if (!hits.length) return null;
+  if (story != null) {
+    const want = story === 2 ? 2 : 1;
+    return hits.find((r) => roomStory(r) === want) || hits[0];
+  }
+  return hits.find((r) => roomStory(r) === 1) || hits[0];
 }
 
 function roomCenter(r) { return [(r[3] + r[5]) / 2, (r[4] + r[6]) / 2]; }
@@ -2036,6 +2049,7 @@ export function autoFurnish(M, WS) {
   for (const room of rooms) {
     currentRoom = room;
     const [name, , , , , , , o = {}] = room;
+    if (roomStory(room) === 2) continue;
     if (o.noAuto) continue; // the model furnishes this room itself
     if (o.outside && !/porch|patio|terrace|screen/i.test(name || '')) continue;
     if (!o.outside && SKIP_ROOMS.test(name || '')) continue;
@@ -2398,6 +2412,7 @@ export function dressRooms(M, WS, existing, styleId, opts = {}) {
   for (const room of rooms) {
     const [name, , , x0, y0, x1, y1, o = {}] = room;
     const n = name || '';
+    if (roomStory(room) === 2) continue;
     if (o.outside && !/porch|patio|terrace|screen/i.test(n)) continue;
     if (/garage|\bbay\b|shop|mech|safe|attic|unfinished|storage|closet|wic|w\.i\.c|pantry/i.test(n) && !/mud|laundry|utility/i.test(n)) continue;
     const rw = x1 - x0, rd = y1 - y0;

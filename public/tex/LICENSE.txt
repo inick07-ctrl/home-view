@@ -23,3 +23,5 @@ Assets used (1K, color + OpenGL normal + roughness, recompressed):
 These textures are self-hosted with this app. They are not modified except for
 resizing/recompression (and a slight contrast adjustment on the quartz/tile
 counter map).
+
+Flooring materials in the viewer (hardwood, engineered wood, LVP, laminate, porcelain and ceramic tile, carpet, natural stone, polished concrete, cork, bamboo, and wood species/stains) reuse the CC0 maps above plus procedural plank and tile canvases in public/3d/engine.js and public/3d/flooring.js.

@@ -168,13 +168,30 @@ function renderLevels() {
   const wrap = $('levelWrap');
   if (!wrap || !window.app?.listLevels) return;
   const levels = window.app.listLevels() || [];
-  if (levels.length <= 1) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+  const canAdd = !!(window.app.canAddFloor2 && window.app.canAddFloor2());
+  const two = !!(window.app.hasFloor2 && window.app.hasFloor2());
+  if (levels.length <= 1 && !canAdd && !two) { wrap.hidden = true; wrap.innerHTML = ''; return; }
   wrap.hidden = false;
   const cur = window.app.getLevel ? window.app.getLevel() : (levels[0] && levels[0].id);
-  wrap.innerHTML = '<span>Level</span>' + levels.map((lv) =>
-    `<button type="button" data-level="${escapeHtml(lv.id)}" class="${lv.id === cur ? 'on' : ''}">${escapeHtml(lv.label)}</button>`
-  ).join('');
+  const bits = [];
+  bits.push('<span>Floors</span>');
+  if (two || levels.length > 1) {
+    bits.push(levels.map((lv) =>
+      `<button type="button" data-level="${escapeHtml(lv.id)}" class="${lv.id === cur ? 'on' : ''}">${escapeHtml(lv.label)}</button>`
+    ).join(''));
+  } else {
+    bits.push('<button type="button" class="on" data-level="main">Floor 1</button>');
+  }
+  if (canAdd) bits.push('<button type="button" data-add-floor2 class="primary">Add Floor 2</button>');
+  wrap.innerHTML = bits.join('');
   wrap.onclick = (e) => {
+    const add = e.target.closest('button[data-add-floor2]');
+    if (add && window.app.addFloor2) {
+      const res = window.app.addFloor2();
+      if (res && !res.ok) alert(res.why || 'Could not add Floor 2');
+      renderLevels();
+      return;
+    }
     const b = e.target.closest('button[data-level]');
     if (!b || !window.app.setLevel) return;
     window.app.setLevel(b.dataset.level);

@@ -12,6 +12,8 @@ import { createWalkAudio } from './walk-audio.js';
 import { mountPlanExport, setPlan2d, openExportDialog, exportPlansPdf, buildPlanSvgSet, loadPlanInfo, savePlanInfo } from './plan-export.js';
 import { installRenderQuality, isCoarseDevice, readQualityMode, writeQualityMode, startingLevel } from './render-quality.js';
 import { parseFacing, facingBearing, modelAzimuthForCompass, solarPosition, solarHourFromSlider, sliderFromSolarHour, formatSolarHour, seasonDate, sunArcSamples, seasonLabel, resolveObserver, DAYLIGHT_END, DEFAULT_FACING, SEASONS, isoDate, parseISODate } from './sun-path.js';
+import { FLOOR_CATALOG, resolveFloorId, floorRotDeg, floorMaterial, floorScale, clearFloorMaterialCache } from './flooring.js';
+import { SLAB, VIEW, storyHeight, floor2Z, roomStory, roomZ, wallStory, wallZ, itemStory, hasFloor2, roomsOnStory, segsOnStory, tagWall, addSecondFloor, removeSecondFloor, roomAtStory, storyFromZ, GHOST_OPACITY } from './story.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('c');
@@ -27,7 +29,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#cfe3f2');
 scene.fog = new THREE.Fog('#cfe3f2', 260, 560);
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 1000);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.15, 1200);
 const labelRenderer = new CSS2DRenderer();
 labelRenderer.setSize(innerWidth, innerHeight);
 Object.assign(labelRenderer.domElement.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: 3 });
@@ -38,7 +40,7 @@ scene.add(hemi);
 const amb = new THREE.AmbientLight('#ffffff', 0);
 scene.add(amb);
 const sun = new THREE.DirectionalLight('#fff3df', 1.6);
-sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.00055; sun.shadow.normalBias = 0.045;
 scene.add(sun, sun.target);
 
 // ---------- textures ----------
@@ -844,11 +846,16 @@ function boxRect(x0, y0, x1, y1, h0, h1, uvScale) {
   }
   return g;
 }
-function planeRect(x0, y0, x1, y1, h, scale) {
+function planeRect(x0, y0, x1, y1, h, scale, rotDeg = 0) {
   const g = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
   g.rotateX(-Math.PI / 2); g.translate(Wx((x0 + x1) / 2), h, Wz((y0 + y1) / 2));
   const p = g.attributes.position, uv = g.attributes.uv;
-  for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / scale, -p.getZ(i) / scale);
+  const rad = ((rotDeg || 0) * Math.PI) / 180, co = Math.cos(rad), si = Math.sin(rad);
+  const sc = scale || 4;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i);
+    uv.setXY(i, (x * co + z * si) / sc, (-x * si - z * co) / sc);
+  }
   return g;
 }
 function mesh(geos, mat, cast = true) {
@@ -1001,9 +1008,11 @@ function captureLayout() {
 function rebuildPlan() {
   if (!planOriginal) return;
   captureLayout();
-  const keep = { mode, roofOn, labelsOn, cutOn, planOn };
+  const keep = { mode, roofOn, labelsOn, cutOn, planOn, currentLevel };
   buildModel(planOriginal.source, { layout: activeLayout });
+  if (keep.currentLevel) currentLevel = keep.currentLevel;
   setRoof(keep.roofOn); setLabels(keep.labelsOn); setCut(keep.cutOn); setPlan(keep.planOn);
+  applyViewMode();
   try { dispatchEvent(new CustomEvent('peakstead-plan-changed')); } catch {}
 }
 let floorCtx = null, floorGroup = null, floorSig = '';
@@ -1034,6 +1043,19 @@ function loftDeckZAt(rect) {
 }
 function stairHoles() {
   return visibleStairItems().filter((it) => it.dir === 'down').map((it) => itemRect(it));
+}
+function stairHolesAt(floorZ) {
+  const holes = [];
+  const z = +floorZ || 0;
+  for (const it of visibleStairItems()) {
+    if (it.dir === 'down' && Math.abs((it.z || 0) - z) < 2) holes.push(itemRect(it));
+    const open = stairOpenRect(it);
+    if (open && (it.dir === 'up' || it.linksFloors || it.level)) {
+      const oz = (open[4] != null && Number.isFinite(+open[4])) ? +open[4] : ((it.levelH != null) ? +it.levelH : floor2Z(M));
+      if (Math.abs(oz - z) < 2) holes.push(open);
+    }
+  }
+  return holes;
 }
 function loftFills() {
   const fills = [];
@@ -1084,21 +1106,37 @@ function buildFloors() {
   floorSig = JSON.stringify({ holes: holes.map(h => h.map(v => +v.toFixed(2))), fills: fills.map(h => h.map(v => +v.toFixed(2))) });
   const slabs = [];
   for (const r of (M.slabs || [])) for (const p of rectMinus([r[0], r[1], r[2], r[3]], holes)) slabs.push(boxRect(...p, -0.6, -0.01));
-  const sm = mesh(slabs, MAT.slab, false); if (sm) floorGroup.add(sm);
+  const sm = mesh(slabs, MAT.slab, false); if (sm) { sm.userData.story = 1; floorGroup.add(sm); }
   const byType = {};
   for (const r of M.rooms) {
     const [, , type, a, b, c, d, o = {}] = r;
     if (o.noFloor) continue;
-    const ft = (st.floors && st.floors[type]) || type;
-    const tint = tileTintFor(r);
-    const key = ft + '|' + (tint || '');
-    const bucket = (byType[key] ||= { ft, tint, geos: [] });
-    for (const p of rectMinus([a, b, c, d], holes)) bucket.geos.push(planeRect(p[0], p[1], p[2], p[3], 0.02, TEXSCALE[ft] || TEXSCALE[type] || 4));
+    const z = roomZ(r, M);
+    const fid = resolveFloorId(r, finishes, st.floors);
+    const rot = floorRotDeg(r, finishes);
+    const tint = (FLOOR_CATALOG[fid] && FLOOR_CATALOG[fid].tile) ? tileTintFor(r) : null;
+    const key = fid + '|' + (tint || '') + '|' + rot + '|' + z.toFixed(2);
+    const bucket = (byType[key] ||= { fid, tint, rot, z, story: roomStory(r) === 2 ? 2 : 1, geos: [] });
+    const cut = stairHolesAt(z);
+    const sc = floorScale(fid) || TEXSCALE[type] || 4;
+    for (const p of rectMinus([a, b, c, d], cut)) bucket.geos.push(planeRect(p[0], p[1], p[2], p[3], z + 0.02, sc, rot));
   }
-  for (const { ft, tint, geos } of Object.values(byType)) {
-    const base = MAT[ft] || MAT.wood;
-    const mat = tint ? tintedMat(base, finishHex(tint)) : base;
-    const m = mesh(geos, mat, false); if (m) floorGroup.add(m);
+  for (const { fid, tint, z, story, geos } of Object.values(byType)) {
+    let mat = floorMaterial(fid, TEX, MAT, THREE);
+    if (tint) mat = tintedMat(mat, finishHex(tint));
+    const m = mesh(geos, mat, false);
+    if (m) { m.userData.story = story || (z >= (floor2Z(M) - 1) ? 2 : 1); m.userData.floorId = fid; floorGroup.add(m); }
+  }
+  if (hasFloor2(M)) {
+    const z1 = storyHeight(M), z2 = floor2Z(M);
+    const band = [];
+    for (const r of roomsOnStory(M.rooms, 2)) {
+      const o = r[7] || {};
+      if (o.noFloor || o.outside) continue;
+      band.push(boxRect(r[3], r[4], r[5], r[6], z1 + 0.03, z2 - 0.01));
+    }
+    const bm = mesh(band, MAT.slab, false);
+    if (bm) { bm.userData.story = 2; bm.userData.slabBand = true; floorGroup.add(bm); }
   }
   const fillGeos = [];
   for (const f of fills) {
@@ -1130,10 +1168,16 @@ function collectItemSolids() {
     }
     if (t.stair && !stairsOn) continue;
     if (t.mount === 'roof' || NO_COLLIDE.test(it.type) || (t.h != null && t.h < 1.3 && !t.stair)) continue;
-    if (it.onCounter || it.upper || (it.z || 0) > 2) continue;
-    const r = itemRect(it), sh = t.stair ? 0 : 0.15; // stairs: blocked at the edge (no walkable upper/lower level modelled)
+    if (it.onCounter || it.upper) continue;
+    const stY = itemStory(it, M);
+    const y0 = +(it.z || 0);
+    // loft / counter-height items on a single story stay non-blocking; floor-2 furniture does collide
+    if (y0 > 2 && stY === 1 && !t.stair) continue;
+    // linking stairs are walked as a ramp, not a solid block
+    if (t.stair && (it.linksFloors || it.dir === 'up' || it.dir === 'down')) continue;
+    const r = itemRect(it), sh = t.stair ? 0 : 0.15;
     if (r[2] - r[0] < 0.5 || r[3] - r[1] < 0.5) continue;
-    itemSolids.push([Wx(r[0] + sh), Wz(r[1] + sh), Wx(r[2] - sh), Wz(r[3] - sh)]);
+    itemSolids.push([Wx(r[0] + sh), Wz(r[1] + sh), Wx(r[2] - sh), Wz(r[3] - sh), y0, y0 + (t.h || 3.6)]);
   }
 }
 function refreshItems() {
@@ -1153,6 +1197,7 @@ function refreshItems() {
     if (painted.woodGrain) applyWoodGrain(mesh);
     applyItemHardware(rec, mesh);
     if (mesh.userData.mount === 'roof') mesh.visible = !!roofOn;
+    mesh.userData.story = itemStory(rec, M);
     itemsGroup.add(mesh);
   }
   itemsGroup.visible = itemsOn;
@@ -1241,6 +1286,10 @@ function applyFurnitureSolver(rooms, WS, current, dress, defaults) {
 }
 function addItemOp(type, opts = {}) {
   const rec = makeItem(type, opts);
+  if (hasFloor2(M) && (currentLevel === 'floor2' || currentLevel === 'upper') && rec.story !== 1 && rec.z == null) {
+    rec.story = 2;
+    rec.z = floor2Z(M);
+  }
   if (M && itemBlocksCirculation(rec, M.rooms, M.walls)) return null;
   setItemsList([...(currentItems || []), rec]);
   return rec;
@@ -2331,25 +2380,37 @@ function setFinishesOp(patch) {
   const next = { ...finishes, ...patch };
   if (patch.rooms) next.rooms = { ...(finishes.rooms || {}), ...patch.rooms };
   if (patch.tiles) next.tiles = { ...(finishes.tiles || {}), ...patch.tiles };
+  if (patch.roomFloors) next.roomFloors = { ...(finishes.roomFloors || {}), ...patch.roomFloors };
+  if (patch.floorRots) next.floorRots = { ...(finishes.floorRots || {}), ...patch.floorRots };
   for (const k of Object.keys(next)) if (next[k] == null || next[k] === '') delete next[k];
   if (next.rooms) { for (const k of Object.keys(next.rooms)) if (!next.rooms[k]) delete next.rooms[k]; if (!Object.keys(next.rooms).length) delete next.rooms; }
   if (next.tiles) { for (const k of Object.keys(next.tiles)) if (!next.tiles[k]) delete next.tiles[k]; if (!Object.keys(next.tiles).length) delete next.tiles; }
+  if (next.roomFloors) { for (const k of Object.keys(next.roomFloors)) if (!next.roomFloors[k]) delete next.roomFloors[k]; if (!Object.keys(next.roomFloors).length) delete next.roomFloors; }
+  if (next.floorRots) { for (const k of Object.keys(next.floorRots)) if (next.floorRots[k] == null || next.floorRots[k] === '') delete next.floorRots[k]; if (!Object.keys(next.floorRots).length) delete next.floorRots; }
   const doorsChanged = next.doorInt !== finishes.doorInt || next.doorExt !== finishes.doorExt;
   const hwChanged = next.hardware !== finishes.hardware;
   const cabChanged = next.cabinet !== finishes.cabinet || next.island !== finishes.island;
   const tilesChanged = JSON.stringify(next.tiles || {}) !== JSON.stringify(finishes.tiles || {});
+  const floorsChanged = tilesChanged
+    || next.floorDefault !== finishes.floorDefault
+    || next.wetFloor !== finishes.wetFloor
+    || JSON.stringify(next.roomFloors || {}) !== JSON.stringify(finishes.roomFloors || {})
+    || JSON.stringify(next.floorRots || {}) !== JSON.stringify(finishes.floorRots || {});
   finishes = next;
   applyWallPaint();
   if (doorsChanged) rebuildDoorsOnly();
   if (hwChanged) applyHardwareDoors();
   if (cabChanged || tilesChanged || hwChanged) refreshItems();
-  if (tilesChanged) buildFloors();
+  if (floorsChanged) buildFloors();
   applyArchFinishes();
   captureLayout();
   return finishes;
 }
 function addRoomOp(x0, y0, w, d) {
-  const room = ['Room', `${w.toFixed(0)}' x ${d.toFixed(0)}'`, 'wood', x0, y0, x0 + w, y0 + d, {}];
+  const on2 = hasFloor2(M) && (currentLevel === 'floor2' || currentLevel === 'upper');
+  const opts = {};
+  if (on2) { opts.story = 2; opts.level = 1; opts.z = floor2Z(M); }
+  const room = ['Room', `${w.toFixed(0)}' x ${d.toFixed(0)}'`, 'wood', x0, y0, x0 + w, y0 + d, opts];
   M.rooms.push(room);
   const t = 0.4, a = x0, b = y0, c = x0 + w, e = y0 + d;
   const segs = [
@@ -2357,26 +2418,28 @@ function addRoomOp(x0, y0, w, d) {
     [a - t / 2, e - t / 2, c + t / 2, e + t / 2],
     [a - t / 2, b - t / 2, a + t / 2, e + t / 2],
     [c - t / 2, b - t / 2, c + t / 2, e + t / 2],
-  ];
+  ].map((s) => on2 ? tagWall(s, 2, opts.z) : s);
   (M.walls.int ||= []).push(...segs);
   // doorway into an overlapping neighbor
   const others = M.rooms.slice(0, -1);
   for (const o of others) {
     if (o[7]?.outside) continue;
+    if (roomStory(o) !== (on2 ? 2 : 1)) continue;
     // shared vertical edge
     const shareX = Math.abs(c - o[3]) < 0.6 || Math.abs(a - o[5]) < 0.6;
     const shareY = Math.abs(e - o[4]) < 0.6 || Math.abs(b - o[6]) < 0.6;
     const overlapY = Math.min(e, o[6]) - Math.max(b, o[4]);
     const overlapX = Math.min(c, o[5]) - Math.max(a, o[3]);
+    const tagDoor = (d) => { if (on2) d[7] = { story: 2, level: 1, z: opts.z }; return d; };
     if (shareX && overlapY > 3.5) {
       const ymid = (Math.max(b, o[4]) + Math.min(e, o[6])) / 2;
       const x = Math.abs(c - o[3]) < 0.6 ? c : a;
-      M.walls.door.push([x - 0.2, ymid - 1.5, x + 0.2, ymid + 1.5, 7, null, 0]);
+      M.walls.door.push(tagDoor([x - 0.2, ymid - 1.5, x + 0.2, ymid + 1.5, 7, null, 0]));
       break;
     } else if (shareY && overlapX > 3.5) {
       const xmid = (Math.max(a, o[3]) + Math.min(c, o[5])) / 2;
       const y = Math.abs(e - o[4]) < 0.6 ? e : b;
-      M.walls.door.push([xmid - 1.5, y - 0.2, xmid + 1.5, y + 0.2, 7, null, 0]);
+      M.walls.door.push(tagDoor([xmid - 1.5, y - 0.2, xmid + 1.5, y + 0.2, 7, null, 0]));
       break;
     }
   }
@@ -2442,8 +2505,12 @@ function addDoorwayOp(kind, index) {
   const horiz = (w[2] - w[0]) >= (w[3] - w[1]);
   const mid = horiz ? (w[0] + w[2]) / 2 : (w[1] + w[3]) / 2;
   const half = 1.5;
-  if (horiz) M.walls.door.push([mid - half, w[1], mid + half, w[3], 7, w[4] || null, kind === 'ext' ? 1 : 0]);
-  else M.walls.door.push([w[0], mid - half, w[2], mid + half, 7, w[4] || null, kind === 'ext' ? 1 : 0]);
+  const hWall = (typeof w[4] === 'number' && Number.isFinite(w[4])) ? w[4] : null;
+  const door = horiz
+    ? [mid - half, w[1], mid + half, w[3], 7, hWall, kind === 'ext' ? 1 : 0]
+    : [w[0], mid - half, w[2], mid + half, 7, hWall, kind === 'ext' ? 1 : 0];
+  if (wallStory(w) === 2) door[7] = { story: 2, level: 1, z: wallZ(w, M) };
+  M.walls.door.push(door);
   rebuildPlan();
 }
 function openingHostedByWall(opening, wall, pad = 0.35) {
@@ -2601,13 +2668,16 @@ function patchWallOp(kind, index, patch) {
 }
 function addWallOp(x0, y0, x1, y1) {
   const t = 0.4;
+  let seg;
   if (Math.abs(x1 - x0) >= Math.abs(y1 - y0)) {
     const y = (y0 + y1) / 2;
-    M.walls.int.push([Math.min(x0, x1), y - t / 2, Math.max(x0, x1), y + t / 2]);
+    seg = [Math.min(x0, x1), y - t / 2, Math.max(x0, x1), y + t / 2];
   } else {
     const x = (x0 + x1) / 2;
-    M.walls.int.push([x - t / 2, Math.min(y0, y1), x + t / 2, Math.max(y0, y1)]);
+    seg = [x - t / 2, Math.min(y0, y1), x + t / 2, Math.max(y0, y1)];
   }
+  if (hasFloor2(M) && (currentLevel === 'floor2' || currentLevel === 'upper')) seg = tagWall(seg, 2, floor2Z(M));
+  M.walls.int.push(seg);
   rebuildPlan();
 }
 async function saveLayoutRemote(layout) {
@@ -2715,6 +2785,8 @@ function ensureEditor() {
     doorList, removeDoor: removeDoorOp, restoreDoor: restoreDoorOp, setDoorColor: setDoorColorOp,
     garageSize: garageSizeOp, addGarageDoor: addGarageDoorOp, garageWallInfo: (k, i) => !!garageWallInfo(k, i),
     getFinishes: () => finishes, setFinishes: setFinishesOp, hwFinishes: HW_FINISHES,
+    getLevel: () => currentLevel, setLevel, hasFloor2: () => hasFloor2(M),
+    addFloor2: addFloor2Op, removeFloor2: removeFloor2Op,
     getDeleted: () => deletedRooms,
     highlightDoor: (i) => highlightSel(i == null ? null : { kind: 'wall', wallKind: 'door', index: i }),
     setWindowsMode, getWindowsMode: () => winsMode,
@@ -2776,63 +2848,87 @@ function buildModel(model, opts = {}) {
   // slabs + floors (built by buildFloors() once the items are known: stairs going down cut a floor opening)
   floorCtx = { st };
 
-  // footprint for exterior-skin side detection
-  const inside = (x, y) => M.rooms.some(r => !(r[7]?.outside) && x > r[3] && x < r[5] && y > r[4] && y < r[6]);
+  // footprint for exterior-skin side detection (story-aware so stacked floors do not confuse skins)
+  const inside = (x, y, story) => M.rooms.some(r => {
+    if (r[7]?.outside) return false;
+    if (story != null && roomStory(r) !== story) return false;
+    return x > r[3] && x < r[5] && y > r[4] && y < r[6];
+  });
   const WS = M.walls;
   sanitizeWalls(WS);
   clipCounters(WS, M.rooms);
+  const wallHNum = (r, fallback) => (typeof r[4] === 'number' && Number.isFinite(r[4]) ? r[4] : fallback);
+  const winHead = (r) => (typeof r[5] === 'number' ? r[5] : 7);
+  const winSill = (r) => (typeof r[4] === 'number' ? r[4] : 3);
+  const winH = (r, fallback) => (typeof r[6] === 'number' && Number.isFinite(r[6]) ? r[6] : fallback);
+  const doorTop = (r) => (typeof r[4] === 'number' ? r[4] : 7);
+  const doorH = (r, fallback) => (typeof r[5] === 'number' && Number.isFinite(r[5]) ? r[5] : fallback);
 
   function skinSplit(r, h0, h1, out) {
     // r = [x0,y0,x1,y1]; push {geo, mat} pieces: thin dark skin on the outside face, light core inside
-    if (!mats.extSkin) { out.ext.push(boxRect(r[0], r[1], r[2], r[3], h0, h1, 4)); return; }
-    const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
-    const t = horiz ? r[3] - r[1] : r[2] - r[0], sk = Math.min(0.15, t / 3);
-    const mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2, d = t / 2 + 0.7;
-    const inA = horiz ? inside(mx, r[1] - d) : inside(r[0] - d, my);  // north / west side
-    const inB = horiz ? inside(mx, r[3] + d) : inside(r[2] + d, my);  // south / east side
-    if (inA && inB) { out.int.push(boxRect(...r, h0, h1)); return; }
-    if (!inA && !inB) { out.ext.push(boxRect(...r, h0, h1, 4)); return; }
+    const rr = [r[0], r[1], r[2], r[3]];
+    const st = wallStory(r);
+    if (!mats.extSkin) { out.ext.push(boxRect(rr[0], rr[1], rr[2], rr[3], h0, h1, 4)); return; }
+    const horiz = (rr[2] - rr[0]) >= (rr[3] - rr[1]);
+    const t = horiz ? rr[3] - rr[1] : rr[2] - rr[0], sk = Math.min(0.15, t / 3);
+    const mx = (rr[0] + rr[2]) / 2, my = (rr[1] + rr[3]) / 2, d = t / 2 + 0.7;
+    const inA = horiz ? inside(mx, rr[1] - d, st) : inside(rr[0] - d, my, st);  // north / west side
+    const inB = horiz ? inside(mx, rr[3] + d, st) : inside(rr[2] + d, my, st);  // south / east side
+    if (inA && inB) { out.int.push(boxRect(rr[0], rr[1], rr[2], rr[3], h0, h1)); return; }
+    if (!inA && !inB) { out.ext.push(boxRect(rr[0], rr[1], rr[2], rr[3], h0, h1, 4)); return; }
     const skinOnA = !inA;
     let skin, core;
-    if (horiz) { skin = skinOnA ? [r[0], r[1], r[2], r[1] + sk] : [r[0], r[3] - sk, r[2], r[3]]; core = skinOnA ? [r[0], r[1] + sk, r[2], r[3]] : [r[0], r[1], r[2], r[3] - sk]; }
-    else { skin = skinOnA ? [r[0], r[1], r[0] + sk, r[3]] : [r[2] - sk, r[1], r[2], r[3]]; core = skinOnA ? [r[0] + sk, r[1], r[2], r[3]] : [r[0], r[1], r[2] - sk, r[3]]; }
+    if (horiz) { skin = skinOnA ? [rr[0], rr[1], rr[2], rr[1] + sk] : [rr[0], rr[3] - sk, rr[2], rr[3]]; core = skinOnA ? [rr[0], rr[1] + sk, rr[2], rr[3]] : [rr[0], rr[1], rr[2], rr[3] - sk]; }
+    else { skin = skinOnA ? [rr[0], rr[1], rr[0] + sk, rr[3]] : [rr[2] - sk, rr[1], rr[2], rr[3]]; core = skinOnA ? [rr[0] + sk, rr[1], rr[2], rr[3]] : [rr[0], rr[1], rr[2] - sk, rr[3]]; }
     out.ext.push(boxRect(...skin, h0, h1, 4)); out.int.push(boxRect(...core, h0, h1));
   }
-  function addDoorReturns(r, wallH, out) {
+  function addDoorReturns(r, wallH, out, z0 = 0) {
     // Flush wall-end caps at each jamb, in the wall's own finish — no trim, no frame.
-    const top = doorOpeningTop(r, wallH);
+    const top = z0 + doorOpeningTop(r, wallH);
     const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
     const cap = 0.04;
     if (horiz) {
-      out.int.push(boxRect(r[0], r[1], r[0] + cap, r[3], 0, top));
-      out.int.push(boxRect(r[2] - cap, r[1], r[2], r[3], 0, top));
+      out.int.push(boxRect(r[0], r[1], r[0] + cap, r[3], z0, top));
+      out.int.push(boxRect(r[2] - cap, r[1], r[2], r[3], z0, top));
     } else {
-      out.int.push(boxRect(r[0], r[1], r[2], r[1] + cap, 0, top));
-      out.int.push(boxRect(r[0], r[3] - cap, r[2], r[3], 0, top));
+      out.int.push(boxRect(r[0], r[1], r[2], r[1] + cap, z0, top));
+      out.int.push(boxRect(r[0], r[3] - cap, r[2], r[3], z0, top));
     }
   }
   function buildWalls(cut) {
     const grp = new THREE.Group();
-    const out = { ext: [], int: [], glass: [] };
-    const top = (h) => cut ? Math.min(4, h) : h;
-    const extTrim = trimCornerOverlaps((WS.ext || []).map((r) => r.slice()));
-    const intTrim = trimCornerOverlaps((WS.int || []).map((r) => r.slice()));
-    for (const r of extTrim) skinSplit(r, 0, top(r[4] || H), out);
-    for (const r of intTrim) out.int.push(boxRect(r[0], r[1], r[2], r[3], 0, top(r[4] || H)));
-    for (const r of WS.win) {
-      const sill = r[4] ?? 3, head = r[5] ?? 7, h = r[6] || H, T = top(h);
-      if (sill > 0.05) skinSplit(r, 0, Math.min(sill, T), out);
-      if (!cut && h > head + 0.05) skinSplit(r, head, h, out);
-      const vert = (r[2] - r[0]) < (r[3] - r[1]);
-      const g = vert ? [(r[0] + r[2]) / 2 - .05, r[1], (r[0] + r[2]) / 2 + .05, r[3]] : [r[0], (r[1] + r[3]) / 2 - .05, r[2], (r[1] + r[3]) / 2 + .05];
-      if (T > sill) out.glass.push(boxRect(...g, sill, Math.min(head, T)));
+    const stories = hasFloor2(M) ? [1, 2] : [1];
+    for (const story of stories) {
+      const z0 = story === 2 ? floor2Z(M) : 0;
+      const Hs = storyHeight(M);
+      const out = { ext: [], int: [], glass: [] };
+      const top = (h) => z0 + (cut ? Math.min(4, h) : h);
+      const extList = segsOnStory(WS.ext, story);
+      const intList = segsOnStory(WS.int, story);
+      const extTrim = trimCornerOverlaps(extList.map((r) => r.slice()));
+      const intTrim = trimCornerOverlaps(intList.map((r) => r.slice()));
+      // preserve story tags after slice/trim (trailing opts copied by slice)
+      for (const r of extTrim) skinSplit(r, z0, top(wallHNum(r, Hs)), out);
+      for (const r of intTrim) out.int.push(boxRect(r[0], r[1], r[2], r[3], z0, top(wallHNum(r, Hs))));
+      for (const r of segsOnStory(WS.win, story)) {
+        const sill = winSill(r), head = winHead(r), h = winH(r, Hs), T = top(h);
+        if (sill > 0.05) skinSplit(r, z0, Math.min(z0 + sill, T), out);
+        if (!cut && h > head + 0.05) skinSplit(r, z0 + head, z0 + h, out);
+        const vert = (r[2] - r[0]) < (r[3] - r[1]);
+        const g = vert ? [(r[0] + r[2]) / 2 - .05, r[1], (r[0] + r[2]) / 2 + .05, r[3]] : [r[0], (r[1] + r[3]) / 2 - .05, r[2], (r[1] + r[3]) / 2 + .05];
+        if (T > z0 + sill) out.glass.push(boxRect(...g, z0 + sill, Math.min(z0 + head, T)));
+      }
+      if (!cut) for (const r of segsOnStory(WS.door, story)) {
+        if (doorOpts(r).noLeaf) { if (openingHasHost(r, WS)) addDoorReturns(r, Hs, out, z0); continue; }
+        const tp = doorTop(r), h = doorH(r, Hs);
+        if (h > tp + 0.05) { if (r[6]) skinSplit(r, z0 + tp, z0 + h, out); else out.int.push(boxRect(r[0], r[1], r[2], r[3], z0 + tp, z0 + h)); }
+      }
+      const sub = new THREE.Group(); sub.userData.story = story;
+      for (const [g, m, cs, tag] of [[out.ext, extMat, true, 'extWalls'], [out.int, intMat, true, 'intWalls'], [out.glass, MAT.glass, false, 'winGlass']]) {
+        const ms = mesh(g, m, cs); if (ms) { ms.userData[tag] = true; ms.userData.story = story; sub.add(ms); }
+      }
+      grp.add(sub);
     }
-    if (!cut) for (const r of WS.door) {
-      if (doorOpts(r).noLeaf) { if (openingHasHost(r, WS)) addDoorReturns(r, H, out); continue; }
-      const tp = r[4] ?? 7, h = r[5] || H;
-      if (h > tp + 0.05) { if (r[6]) skinSplit(r, tp, h, out); else out.int.push(boxRect(r[0], r[1], r[2], r[3], tp, h)); }
-    }
-    for (const [g, m, cs, tag] of [[out.ext, extMat, true, 'extWalls'], [out.int, intMat, true, 'intWalls'], [out.glass, MAT.glass, false, 'winGlass']]) { const ms = mesh(g, m, cs); if (ms) { ms.userData[tag] = true; grp.add(ms); } }
     return grp;
   }
   wallsFull = buildWalls(false); wallsCut = buildWalls(true);
@@ -2842,23 +2938,24 @@ function buildModel(model, opts = {}) {
   {
     const bb = [], bh = 0.33, bt = 0.04;
     const face = (r, sideA, sideB) => {
-      const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
+      const z0 = wallZ(r, M), horiz = (r[2] - r[0]) >= (r[3] - r[1]);
       if (horiz) {
-        if (sideA) bb.push(boxRect(r[0], r[1] - bt, r[2], r[1], 0, bh));
-        if (sideB) bb.push(boxRect(r[0], r[3], r[2], r[3] + bt, 0, bh));
+        if (sideA) bb.push(boxRect(r[0], r[1] - bt, r[2], r[1], z0, z0 + bh));
+        if (sideB) bb.push(boxRect(r[0], r[3], r[2], r[3] + bt, z0, z0 + bh));
       } else {
-        if (sideA) bb.push(boxRect(r[0] - bt, r[1], r[0], r[3], 0, bh));
-        if (sideB) bb.push(boxRect(r[2], r[1], r[2] + bt, r[3], 0, bh));
+        if (sideA) bb.push(boxRect(r[0] - bt, r[1], r[0], r[3], z0, z0 + bh));
+        if (sideB) bb.push(boxRect(r[2], r[1], r[2] + bt, r[3], z0, z0 + bh));
       }
     };
     const sides = (r) => {
+      const st = wallStory(r);
       const horiz = (r[2] - r[0]) >= (r[3] - r[1]), t = horiz ? r[3] - r[1] : r[2] - r[0], d = t / 2 + 0.5;
       const mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2;
-      return [horiz ? inside(mx, r[1] - d) : inside(r[0] - d, my), horiz ? inside(mx, r[3] + d) : inside(r[2] + d, my)];
+      return [horiz ? inside(mx, r[1] - d, st) : inside(r[0] - d, my, st), horiz ? inside(mx, r[3] + d, st) : inside(r[2] + d, my, st)];
     };
-    for (const r of WS.int) { if (Math.max(r[2] - r[0], r[3] - r[1]) > 0.8 && (r[4] || H) > 2) { const [a, b] = sides(r); face(r, a, b); } }
+    for (const r of WS.int) { if (Math.max(r[2] - r[0], r[3] - r[1]) > 0.8 && wallHNum(r, H) > 2) { const [a, b] = sides(r); face(r, a, b); } }
     for (const r of WS.ext) { if (Math.max(r[2] - r[0], r[3] - r[1]) > 0.8) { const [a, b] = sides(r); face(r, a, b); } }
-    for (const r of WS.win) { if ((r[4] ?? 3) > 0.6) { const [a, b] = sides(r); face(r, a, b); } }
+    for (const r of WS.win) { if (winSill(r) > 0.6) { const [a, b] = sides(r); face(r, a, b); } }
     const bm = mesh(bb, new THREE.MeshStandardMaterial({ color: '#f4f2ec', roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }), false);
     if (bm) { bm.userData.baseboard = true; wallsFull.add(bm); }
   }
@@ -2868,7 +2965,10 @@ function buildModel(model, opts = {}) {
   applyWallPaint();
   applyHardwareDoors();
   // Counters are clipped and rendered as detailed items (not hallway/doorway slabs).
-  for (const r of [...WS.ext, ...WS.int, ...WS.win, ...(WS.counter || [])]) solids.push([Wx(r[0]), Wz(r[1]), Wx(r[2]), Wz(r[3])]);
+  for (const r of [...WS.ext, ...WS.int, ...WS.win, ...(WS.counter || [])]) {
+    const z0 = wallZ(r, M), zh = z0 + wallHNum(r, H);
+    solids.push([Wx(r[0]), Wz(r[1]), Wx(r[2]), Wz(r[3]), z0, zh]);
+  }
 
   // furniture / site via a small kit
   const furn = new THREE.Group(); root.add(furn);
@@ -2897,7 +2997,7 @@ function buildModel(model, opts = {}) {
       const mat = thin ? withOffset(getMat(color, o)) : getMat(color, o);
       const m = new THREE.Mesh(boxRect(a, b, c, d, h0, h1, MAT[color] ? TEXSCALE[color] : 0), mat);
       m.castShadow = m.receiveShadow = true; furn.add(m);
-      if (o.solid) solids.push([Wx(a), Wz(b), Wx(c), Wz(d)]);
+      if (o.solid) solids.push([Wx(a), Wz(b), Wx(c), Wz(d), h0, h1]);
       if (o.roof) m.userData.roofPart = true; // shown/hidden with the Roof toggle (gable timbers, chimneys, vault beams)
       return m;
     },
@@ -3447,21 +3547,34 @@ function buildModel(model, opts = {}) {
   // flat one at its wall top, so no roof framing / underside / sky shows from inside (A-frames are open to the roof by design).
   const ceilRects = (M.ceilings || []).slice();
   if (M.buildType !== 'aframe' && !M.noAutoCeilings) {
-    const covered = (x, y) => ceilRects.some(c => x > c[0] - 0.05 && x < c[2] + 0.05 && y > c[1] - 0.05 && y < c[3] + 0.05);
+    const covered = (x, y, story) => ceilRects.some(c => {
+      if (story != null && c[6] != null && c[6] !== story) return false;
+      return x > c[0] - 0.05 && x < c[2] + 0.05 && y > c[1] - 0.05 && y < c[3] + 0.05;
+    });
     for (const r of M.rooms) {
       const [nm, , type, a, b, c, d, o = {}] = r;
       if (o.outside || o.vaulted || o.tray || o.noCeiling || o.noFloor || type === 'porch' || type === 'terrace' || /porch|patio|deck|terrace|carport|loft|stair|open to/i.test(nm || '')) continue;
       if ((c - a) * (d - b) < 4) continue;
+      const st = roomStory(r);
       const pts = [[(a + c) / 2, (b + d) / 2], [a + 0.6, b + 0.6], [c - 0.6, b + 0.6], [a + 0.6, d - 0.6], [c - 0.6, d - 0.6]];
-      if (pts.every(([x, y]) => covered(x, y))) continue;
-      if (pts.some(([x, y]) => covered(x, y))) continue; // partially ceiled by the model: trust its design
-      ceilRects.push([a, b, c, d, o.h || o.wallH || H, 'auto']);
+      if (pts.every(([x, y]) => covered(x, y, st))) continue;
+      if (pts.some(([x, y]) => covered(x, y, st))) continue; // partially ceiled by the model: trust its design
+      const top = roomZ(r, M) + (o.h || o.wallH || H);
+      ceilRects.push([a, b, c, d, top, 'auto', st]);
     }
   }
   if (deletedRooms.length) for (let i = ceilRects.length - 1; i >= 0; i--) { const c = ceilRects[i]; if (c[5] === 'auto' && inDeleted((c[0] + c[2]) / 2, (c[1] + c[3]) / 2)) ceilRects.splice(i, 1); }
   ceilings = mesh(ceilRects.map(r => planeRect(r[0], r[1], r[2], r[3], (r[4] || H) - (r[5] === 'auto' ? 0.02 : 0), 4)), (st.ceiling && MAT[st.ceiling]) || MAT.ceiling, false);
-  if (ceilings) { ceilings.visible = roofOn; root.add(ceilings); }
+  if (ceilings) {
+    ceilings.visible = roofOn;
+    ceilings.userData.story = hasFloor2(M) ? 'multi' : 1;
+    root.add(ceilings);
+  }
 
+  if (hasFloor2(M) && roof) {
+    roof.position.y = M.roofLift != null ? +M.roofLift : floor2Z(M);
+    roof.userData.story = 'roof';
+  }
   // Engine-level wall-top closure: where a full-height wall stops at its plate but the roof rises above it (vaulted
   // rooms, cross gables, wings under a taller roof), fill the wall up to the roof underside so walk-through never
   // sees over a partition into the next room's attic, or out to the sky. Inset inside the wall so it never z-fights
@@ -3565,9 +3678,10 @@ function buildModel(model, opts = {}) {
     if (dims || o.vaulted || o.tray) { const sm = document.createElement('small'); const extra = [o.vaulted && 'vaulted', o.tray && 'tray'].filter(Boolean).join(' · '); sm.textContent = `${dims || ''}${extra ? (dims ? ' · ' : '') + extra : ''}`; div.appendChild(sm); }
     const obj = new CSS2DObject(div);
     const [lx, ly] = o.labelAt || [(a + c) / 2, (b + d) / 2];
-    obj.position.set(Wx(lx), o.labelZ || (minor ? 3 : 4.5), Wz(ly));
+    obj.position.set(Wx(lx), (o.labelZ != null ? o.labelZ : roomZ(r, M) + (minor ? 3 : 4.5)), Wz(ly));
     obj.userData.roomName = name;
     obj.userData.level = (typeof roomLevelId === 'function') ? roomLevelId(r) : 'main';
+    obj.userData.story = roomStory(r);
     labels.add(obj);
   }
   setLabels(labelsOn);
@@ -3586,6 +3700,10 @@ function buildModel(model, opts = {}) {
   document.title = `${M.name || M.title || 'Model'} — PeakStead Designs`;
   setModelUi(true);
   applySiteEnv();
+  if (hasFloor2(M) && (currentLevel === 'main' || !currentLevel)) currentLevel = 'whole';
+  buildInteriorLights();
+  applyViewMode();
+  try { dispatchEvent(new CustomEvent('peakstead-levels-changed')); } catch {}
 }
 
 // ---------- controls / modes ----------
@@ -3677,8 +3795,9 @@ function setRoof(v) {
   if (itemsGroup) itemsGroup.traverse((o) => { if (o.userData && o.userData.mount === 'roof') o.visible = !!v; });
   setBtn('bRoof', v);
   if (v && cutOn) setCut(false);
+  if (typeof applyViewMode === 'function') applyViewMode();
 }
-function setLabels(v) { labelsOn = v; if (labels) { labels.visible = v; labels.children.forEach(o => { o.visible = v; }); } setBtn('bLabels', v); }
+function setLabels(v) { labelsOn = v; if (labels) { labels.visible = v; labels.children.forEach(o => { o.visible = v; }); } setBtn('bLabels', v); if (typeof applyViewMode === 'function') applyViewMode(); }
 function buildWallPicks(WS, H) {
   if (!wallPickMat) wallPickMat = new THREE.MeshBasicMaterial({
     transparent: true, opacity: 0, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
@@ -3692,11 +3811,14 @@ function buildWallPicks(WS, H) {
       const x0 = Math.min(w[0], w[2]), x1 = Math.max(w[0], w[2]);
       const y0 = Math.min(w[1], w[3]), y1 = Math.max(w[1], w[3]);
       const horiz = (x1 - x0) >= (y1 - y0);
-      const h = Math.max(1.2, w[4] || H || 9);
+      const hRaw = (typeof w[4] === 'number' && Number.isFinite(w[4])) ? w[4] : (H || 9);
+      const h = Math.max(1.2, hRaw);
+      const z0 = wallZ(w, M);
       const gx = Math.max(x1 - x0, 0.06) + (horiz ? 0 : pad * 2);
       const gz = Math.max(y1 - y0, 0.06) + (horiz ? pad * 2 : 0);
       const m = new THREE.Mesh(new THREE.BoxGeometry(gx, h, gz), wallPickMat);
-      m.position.set(Wx((x0 + x1) / 2), h / 2, Wz((y0 + y1) / 2));
+      m.position.set(Wx((x0 + x1) / 2), z0 + h / 2, Wz((y0 + y1) / 2));
+      m.userData.story = wallStory(w);
       m.castShadow = m.receiveShadow = false;
       m.frustumCulled = false;
       m.userData.wallPick = true;
@@ -3889,7 +4011,7 @@ function makeLeaf(lw, lh, lt, ext, freeSide, color) {
 // ---------- door classification, overhead garage doors, operable windows ----------
 const GARAGE_RX = /garage|\bbay\b|\bshop\b/i;
 function roomAtPt(x, y, pred) { return (M?.rooms || []).find(r => (!pred || pred(r)) && x > r[3] && x < r[5] && y > r[4] && y < r[6]); }
-function insideAny(x, y) { return !!roomAtPt(x, y, r => !(r[7]?.outside)); }
+function insideAny(x, y, story) { return !!roomAtPt(x, y, r => !(r[7]?.outside) && (story == null || roomStory(r) === story)); }
 const isGarageRoom = (r) => GARAGE_RX.test(r[0] || '') && !/carport/i.test(r[0] || '');
 function doorOpts(r) { return (r && r[7] && typeof r[7] === 'object') ? r[7] : {}; }
 // Height of the opening: door head, or floor-to-ceiling when the leaf has been removed
@@ -4116,12 +4238,14 @@ function buildWindows(WS) {
   const fm = new THREE.MeshStandardMaterial({ color: (M.materials && M.materials.winFrame) || '#2e3033', roughness: 0.5, metalness: 0.2 });
   (WS.win || []).forEach((r, idx) => {
     const horiz = (r[2] - r[0]) >= (r[3] - r[1]), w = horiz ? r[2] - r[0] : r[3] - r[1], thick = horiz ? r[3] - r[1] : r[2] - r[0];
-    const sill = r[4] ?? 3, head = r[5] ?? 7, h = head - sill, cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+    const sill = (typeof r[4] === 'number' ? r[4] : 3), head = (typeof r[5] === 'number' ? r[5] : 7), h = head - sill, cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
     if (w < 0.8 || h < 0.8) return;
+    const z0 = wallZ(r, M), st = wallStory(r);
     const d = thick / 2 + 0.7;
-    const inP = horiz ? insideAny(cx, cy + d) : insideAny(cx + d, cy), inN = horiz ? insideAny(cx, cy - d) : insideAny(cx - d, cy);
+    const inP = horiz ? insideAny(cx, cy + d, st) : insideAny(cx + d, cy, st), inN = horiz ? insideAny(cx, cy - d, st) : insideAny(cx - d, cy, st);
     const out = inP && !inN ? -1 : 1; // +1 = outside toward plan +y / +x
-    const holder = new THREE.Group(); holder.position.set(Wx(cx), sill, Wz(cy));
+    const holder = new THREE.Group(); holder.position.set(Wx(cx), z0 + sill, Wz(cy));
+    holder.userData.story = st;
     holder.rotation.y = horiz ? (out > 0 ? 0 : Math.PI) : (out > 0 ? Math.PI / 2 : -Math.PI / 2);
     const type = winType(r), parts = [];
     if (type === 'hung') {
@@ -4186,7 +4310,8 @@ function buildDoors(WS) {
   doorsGroup = new THREE.Group(); doorsGroup.name = 'doors'; root.add(doorsGroup);
   const cas = [], casExt = [];
   (WS.door || []).forEach((r, di) => {
-    const [x0, y0, x1, y1] = r, top = r[4] ?? 7, ext = !!r[6];
+    const [x0, y0, x1, y1] = r, top = (typeof r[4] === 'number' ? r[4] : 7), ext = !!r[6];
+    const z0 = wallZ(r, M), st = wallStory(r);
     const horiz = (x1 - x0) >= (y1 - y0);
     const width = horiz ? x1 - x0 : y1 - y0;
     const info = doorInfo(r);
@@ -4199,8 +4324,8 @@ function buildDoors(WS) {
     if (width < 1.6 || top < 6 || width > (ext ? 7.2 : 6.2)) return;
     const jt = 0.12, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
     const list = ext ? casExt : cas;
-    if (horiz) list.push(boxRect(x0, y0 - 0.03, x0 + jt, y1 + 0.03, 0, top), boxRect(x1 - jt, y0 - 0.03, x1, y1 + 0.03, 0, top), boxRect(x0, y0 - 0.03, x1, y1 + 0.03, top - jt, top));
-    else list.push(boxRect(x0 - 0.03, y0, x1 + 0.03, y0 + jt, 0, top), boxRect(x0 - 0.03, y1 - jt, x1 + 0.03, y1, 0, top), boxRect(x0 - 0.03, y0, x1 + 0.03, y1, top - jt, top));
+    if (horiz) list.push(boxRect(x0, y0 - 0.03, x0 + jt, y1 + 0.03, z0, z0 + top), boxRect(x1 - jt, y0 - 0.03, x1, y1 + 0.03, z0, z0 + top), boxRect(x0, y0 - 0.03, x1, y1 + 0.03, z0 + top - jt, z0 + top));
+    else list.push(boxRect(x0 - 0.03, y0, x1 + 0.03, y0 + jt, z0, z0 + top), boxRect(x0 - 0.03, y1 - jt, x1 + 0.03, y1, z0, z0 + top), boxRect(x0 - 0.03, y0, x1 + 0.03, y1, z0 + top - jt, z0 + top));
     const clear = width - jt * 2;
     const n = clear > 4.0 ? 2 : 1;
     const lw = clear / n - 0.03, lh = top - jt - 0.06, lt = 0.15;
@@ -4210,7 +4335,8 @@ function buildDoors(WS) {
       const pivot = new THREE.Group();
       const hx = horiz ? (i === 0 ? x0 + jt + 0.015 : x1 - jt - 0.015) : cx;
       const hy = horiz ? cy : (i === 0 ? y0 + jt + 0.015 : y1 - jt - 0.015);
-      pivot.position.set(Wx(hx), 0.04, Wz(hy));
+      pivot.position.set(Wx(hx), z0 + 0.04, Wz(hy));
+      pivot.userData.story = st;
       const holder = new THREE.Group();
       if (!horiz) holder.rotation.y = -Math.PI / 2; // local +x → plan +y (world +z)
       const leaf = makeLeaf(lw, lh, lt, ext, dirSign, doorColorFor(r, ext));
@@ -4220,7 +4346,7 @@ function buildDoors(WS) {
       // +θ swings a +x leaf toward -z, a -x leaf toward +z, a +z leaf toward +x, a -z leaf toward -x
       leaves.push({ pivot, sign: horiz ? -dirSign : dirSign });
     }
-    doors.push({ cx, cy, horiz, half: width / 2, ext, leaves, open: 0, side: 1, maxDeg: n === 2 ? 95 : 92, rec: r });
+    doors.push({ cx, cy, horiz, half: width / 2, ext, leaves, open: 0, side: 1, maxDeg: n === 2 ? 95 : 92, rec: r, z0, story: st });
   });
   const a = mesh(cas, DOOR_MAT.casing, true), b = mesh(casExt, DOOR_MAT.casingExt, true);
   if (a) { a.userData.doorCasing = true; doorsGroup.add(a); }
@@ -4263,7 +4389,8 @@ function updateDoors(dt) {
     if (px != null) {
       const dx = px - Wx(d.cx), dz = pz - Wz(d.cy);
       const along = d.horiz ? dx : dz, across = d.horiz ? dz : dx;
-      if (Math.abs(along) < d.half + 1.3 && Math.abs(across) < 4.6) target = 1;
+      const sameFloor = (d.z0 == null) || Math.abs(walkFloorZ - d.z0) < 4;
+      if (sameFloor && Math.abs(along) < d.half + 1.3 && Math.abs(across) < 4.6) target = 1;
       // pick the swing direction when it starts to open: away from whoever walked up
       if (target && d.open < 0.02) d.side = across > 0 ? -1 : 1;
     }
@@ -4303,24 +4430,65 @@ function walkAudioState() {
 }
 
 // ---------- walk-through ----------
-const EYE = 5.5, RADIUS = 0.75, player = new THREE.Vector2();
+const EYE = 5.333, RADIUS = 0.7, player = new THREE.Vector2();
 let yaw = 0, pitch = 0, walkSaved = null, walkVel = { x: 0, z: 0 };
 const keys = {};
+function bodyYRange() {
+  return [walkFloorZ + 0.45, walkFloorZ + EYE];
+}
+function overlapsSolidY(s, y0, y1) {
+  const s0 = s[4] != null ? s[4] : 0;
+  const s1 = s[5] != null ? s[5] : 200;
+  return y1 >= s0 && y0 <= s1;
+}
 function blocked(x, z) {
   const hp = housePose();
   const loc = houseFromWorld(x, z, hp.x, hp.z, hp.yaw);
   const lx = loc[0], lz = loc[1];
-  for (const [a, b, c, d] of solids) {
+  const [y0, y1] = bodyYRange();
+  for (const s of solids) {
+    if (!overlapsSolidY(s, y0, y1)) continue;
+    const [a, b, c, d] = s;
     const nx = Math.max(a, Math.min(lx, c)), nz = Math.max(b, Math.min(lz, d));
     if ((lx - nx) ** 2 + (lz - nz) ** 2 < RADIUS * RADIUS) return true;
   }
   // furniture: a smaller body radius, and never trap the walker if they start inside a piece
   const cur = houseFromWorld(player.x, player.y, hp.x, hp.z, hp.yaw), rr = 0.45;
-  for (const [a, b, c, d] of itemSolids) {
+  for (const s of itemSolids) {
+    if (!overlapsSolidY(s, y0, y1)) continue;
+    const [a, b, c, d] = s;
     if (cur[0] > a - rr && cur[0] < c + rr && cur[1] > b - rr && cur[1] < d + rr) continue;
     if (lx > a - rr && lx < c + rr && lz > b - rr && lz < d + rr) return true;
   }
   return false;
+}
+function worldToPlan(wx, wz) {
+  const hp = housePose();
+  const loc = houseFromWorld(wx, wz, hp.x, hp.z, hp.yaw);
+  return [loc[0] + CX, loc[1] + CZ];
+}
+function resolveWalkFloorZ(wx, wz, prev) {
+  const [px, py] = worldToPlan(wx, wz);
+  const f2 = hasFloor2(M) ? floor2Z(M) : null;
+  for (const it of visibleStairItems()) {
+    if (!(it.linksFloors || it.dir === 'up' || it.dir === 'down')) continue;
+    const r = itemRect(it);
+    const pad = 0.4;
+    if (px < r[0] - pad || px > r[2] + pad || py < r[1] - pad || py > r[3] + pad) continue;
+    const total = +(it.levelH || f2 || ((M.wallH || 9) + SLAB));
+    const rot = ((it.rot || 0) % 360 + 360) % 360;
+    let t;
+    if (rot < 45 || rot >= 315) t = (py - r[1]) / Math.max(0.5, r[3] - r[1]);
+    else if (rot < 135) t = (px - r[0]) / Math.max(0.5, r[2] - r[0]);
+    else if (rot < 225) t = (r[3] - py) / Math.max(0.5, r[3] - r[1]);
+    else t = (r[2] - px) / Math.max(0.5, r[2] - r[0]);
+    t = Math.max(0, Math.min(1, t));
+    const z0 = +(it.z || 0);
+    const z1 = z0 + (it.dir === 'down' ? -total : total);
+    return z0 + (z1 - z0) * t;
+  }
+  if (f2 != null) return (Math.abs(prev - f2) < Math.abs(prev - 0) ? f2 : 0);
+  return prev || 0;
 }
 addEventListener('keydown', e => { keys[e.code] = true; if (mode === 'walk' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault(); });
 addEventListener('keyup', e => { keys[e.code] = false; });
@@ -4394,6 +4562,10 @@ function walkStep(dt) {
   const dx = walkVel.x * dt, dz = walkVel.z * dt;
   if (dx && !blocked(player.x + dx, player.y)) player.x += dx; else if (dx) walkVel.x = 0;
   if (dz && !blocked(player.x, player.y + dz)) player.y += dz; else if (dz) walkVel.z = 0;
+  // slide along a wall if the combined step was blocked but an axis is free (already handled)
+  const targetZ = resolveWalkFloorZ(player.x, player.y, walkFloorZ);
+  walkFloorZ += (targetZ - walkFloorZ) * Math.min(1, dt * 12);
+  if (Math.abs(targetZ - walkFloorZ) < 0.02) walkFloorZ = targetZ;
   camera.position.set(player.x, EYE + walkFloorZ, player.y);
   camera.rotation.set(pitch, yaw, 0, 'YXZ');
 }
@@ -5021,6 +5193,13 @@ window.app = {
   getFrameEma: () => frameEma,
   startTour, stopTour, finishTour: finishTourRise, isTourActive: () => !!tourActive,
   listLevels, setLevel, getLevel: () => currentLevel,
+  hasFloor2: () => hasFloor2(M),
+  canAddFloor2: () => !!(M && !hasFloor2(M)),
+  addFloor2: addFloor2Op,
+  removeFloor2: removeFloor2Op,
+  getViewMode: () => currentLevel,
+  floor2Z: () => floor2Z(M),
+  getFlooring: () => ({ default: finishes.floorDefault || '', rooms: { ...(finishes.roomFloors || {}) }, rots: { ...(finishes.floorRots || {}) } }),
   getClientInfo, setClientInfo,
   auditAndFixPlan, buildTourStops,
   sellingPoint,
@@ -5214,37 +5393,151 @@ function roomFloorZ(room) {
   return 0;
 }
 function listLevels() {
+  if (hasFloor2(M)) {
+    return [
+      { id: 'floor1', label: 'Floor 1' },
+      { id: 'floor2', label: 'Floor 2' },
+      { id: 'whole', label: 'Whole home' },
+    ];
+  }
   const rooms = M?.rooms || [];
   const seen = new Set(rooms.map(roomLevelId));
   const order = ['lower', 'main', 'upper'];
   const labels = { lower: 'Lower', main: 'Main', upper: 'Upper / Loft' };
   return order.filter((id) => seen.has(id)).map((id) => ({ id, label: labels[id] }));
 }
-function setLevel(id) {
-  const levels = listLevels();
-  if (!levels.some((l) => l.id === id)) id = (levels[0] && levels[0].id) || 'main';
-  currentLevel = id;
+let interiorLights = null;
+function buildInteriorLights() {
+  if (interiorLights && interiorLights.parent) interiorLights.parent.remove(interiorLights);
+  interiorLights = new THREE.Group(); interiorLights.name = 'interiorLights';
+  if (root) root.add(interiorLights);
+  const rooms = (M?.rooms || []).filter((r) => {
+    const o = r[7] || {};
+    if (o.outside) return false;
+    if (typeof isPorchLike === 'function' && isPorchLike(r)) return false;
+    if (/garage|porch|patio|deck|carport/i.test(r[0] || '')) return false;
+    return (r[5] - r[3]) * (r[6] - r[4]) >= 20;
+  });
+  rooms.sort((a, b) => ((b[5] - b[3]) * (b[6] - b[4])) - ((a[5] - a[3]) * (a[6] - a[4])));
+  for (const r of rooms.slice(0, 16)) {
+    const z = roomZ(r, M);
+    const reach = Math.max(14, Math.hypot(r[5] - r[3], r[6] - r[4]) * 1.05);
+    const pl = new THREE.PointLight('#fff3e0', 0.4, reach, 2);
+    pl.position.set(Wx((r[3] + r[5]) / 2), z + Math.min(7.5, storyHeight(M) - 1.2), Wz((r[4] + r[6]) / 2));
+    pl.castShadow = false;
+    pl.userData.story = roomStory(r);
+    interiorLights.add(pl);
+  }
+  const fill = new THREE.AmbientLight('#fff6ea', 0.07);
+  interiorLights.add(fill);
+}
+function applyViewMode() {
+  if (!root) return;
+  const two = hasFloor2(M);
+  const modeV = two ? (currentLevel === 'floor2' ? 'floor2' : currentLevel === 'floor1' ? 'floor1' : 'whole') : 'whole';
+  const visFor = (st) => {
+    if (modeV === 'whole' || st == null || st === 'multi') return 'solid';
+    if (modeV === 'floor1') return (st === 2 || st === 'roof') ? 'hide' : 'solid';
+    if (st === 1) return 'ghost';
+    return 'solid';
+  };
+  const applyObj = (obj, hint) => {
+    if (!obj) return;
+    obj.traverse((o) => {
+      if (o.userData && o.userData.story == null && hint != null) o.userData.story = hint;
+      if (o.isLight && o !== sun && o !== hemi && o !== amb) {
+        const v = visFor(o.userData.story);
+        o.visible = v !== 'hide';
+        return;
+      }
+      if (!o.isMesh) return;
+      const v = visFor(o.userData.story ?? hint);
+      o.visible = v !== 'hide';
+      if (v === 'ghost') {
+        if (!o.userData._matSolid) o.userData._matSolid = o.material;
+        if (!o.userData._matGhost) {
+          const src = o.material;
+          const one = (m) => { const g = m.clone(); g.transparent = true; g.opacity = Math.min(GHOST_OPACITY, g.opacity || 1); g.depthWrite = false; return g; };
+          o.userData._matGhost = Array.isArray(src) ? src.map(one) : one(src);
+        }
+        o.material = o.userData._matGhost;
+      } else if (o.userData._matSolid) {
+        o.material = o.userData._matSolid;
+      }
+    });
+  };
+  applyObj(wallsFull); applyObj(wallsCut);
+  applyObj(floorGroup); applyObj(ceilings);
+  applyObj(itemsGroup); applyObj(doorsGroup);
+  if (typeof winsGroup !== 'undefined') applyObj(winsGroup);
+  applyObj(roof, 'roof');
+  applyObj(interiorLights);
   if (labels) {
     for (const o of labels.children) {
-      const lv = o.userData && o.userData.level;
-      o.visible = !!labelsOn && (!lv || lv === currentLevel);
+      const st = o.userData.story;
+      const lv = o.userData.level;
+      if (!labelsOn) { o.visible = false; continue; }
+      if (modeV === 'whole') o.visible = true;
+      else if (modeV === 'floor1') o.visible = st !== 2;
+      else if (modeV === 'floor2') o.visible = st === 2;
+      else o.visible = !lv || lv === currentLevel;
     }
   }
-  const rooms = (M?.rooms || []).filter((r) => roomLevelId(r) === currentLevel);
-  if (!rooms.length) return currentLevel;
+  if (roof && two && modeV === 'floor1') roof.visible = false;
+  else if (roof && typeof roofOn !== 'undefined') roof.visible = !!roofOn && (modeV !== 'floor1' || !two);
+}
+function roomsForView(id) {
+  if (id === 'floor2') return roomsOnStory(M?.rooms || [], 2);
+  if (id === 'floor1' || id === 'whole' || id === 'main') return roomsOnStory(M?.rooms || [], 1).length ? roomsOnStory(M.rooms, 1) : (M?.rooms || []);
+  return (M?.rooms || []).filter((r) => roomLevelId(r) === id);
+}
+function setLevel(id) {
+  const levels = listLevels();
+  if (!levels.some((l) => l.id === id)) id = (levels[0] && levels[0].id) || (hasFloor2(M) ? 'whole' : 'main');
+  currentLevel = id;
+  applyViewMode();
+  const rooms = roomsForView(id);
+  if (!rooms.length) {
+    try { dispatchEvent(new CustomEvent('peakstead-levels-changed')); } catch {}
+    return currentLevel;
+  }
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const r of rooms) { x0 = Math.min(x0, r[3]); y0 = Math.min(y0, r[4]); x1 = Math.max(x1, r[5]); y1 = Math.max(y1, r[6]); }
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  walkFloorZ = roomFloorZ(rooms[0]);
+  if (id === 'floor2') walkFloorZ = floor2Z(M);
+  else if (id === 'floor1' || id === 'main' || id === 'whole') walkFloorZ = 0;
+  else walkFloorZ = roomFloorZ(rooms[0]);
+  const camH = (id === 'whole' ? floor2Z(M) + 10 : 8 + walkFloorZ);
   if (mode === 'walk') {
     const spot = nearestWalkable(cx, cy, 8) || [cx, cy];
     if (typeof setWalkPlan === 'function') setWalkPlan(spot[0], spot[1]);
     if (camera) camera.position.y = EYE + walkFloorZ;
   } else if (window.app && typeof window.app.lookAtPlan === 'function') {
-    window.app.lookAtPlan(cx, cy, Math.max(18, Math.max(x1 - x0, y1 - y0) * 0.9), 8 + walkFloorZ);
+    window.app.lookAtPlan(cx, cy, Math.max(22, Math.max(x1 - x0, y1 - y0) * (id === 'whole' ? 1.15 : 0.9)), camH);
   }
   try { dispatchEvent(new CustomEvent('peakstead-levels-changed')); } catch {}
   return currentLevel;
+}
+function addFloor2Op() {
+  if (!M) return { ok: false, why: 'no model' };
+  const res = addSecondFloor(M, (currentItems || []).slice());
+  if (!res.ok) return res;
+  currentItems = res.items;
+  captureLayout();
+  currentLevel = 'floor2';
+  rebuildPlan();
+  setLevel('floor2');
+  return { ok: true, z: res.z, roomsAdded: res.roomsAdded, already: !!res.already };
+}
+function removeFloor2Op() {
+  if (!M) return { ok: false, why: 'no model' };
+  const res = removeSecondFloor(M, (currentItems || []).slice());
+  currentItems = res.items;
+  currentLevel = 'main';
+  captureLayout();
+  rebuildPlan();
+  try { dispatchEvent(new CustomEvent('peakstead-levels-changed')); } catch {}
+  return { ok: true };
 }
 
 function getClientInfo() {
