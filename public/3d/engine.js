@@ -3656,15 +3656,87 @@ function buildModel(model, opts = {}) {
     roof.userData.story = 'roof';
     if (roofLiftAmt) {
       roof.updateMatrixWorld(true);
-      for (const o of roof.children) {
-        if (o.userData.roofSpec || o.userData.specU || o.userData.flatRoof || o.userData.wallInfill) continue;
-        const box = new THREE.Box3().setFromObject(o);
-        if (box.isEmpty()) continue;
-        const px = (box.min.x + box.max.x) / 2 + CX;
-        const py = (box.min.z + box.max.z) / 2 + CZ;
-        const partDy = pointRoofLift(px, py);
-        if (partDy) { o.position.y += partDy; o.userData.roofLifted = true; }
-      }
+      const worldP = (o, i, out) => {
+        const pos = o.geometry.attributes.position, e = o.matrixWorld.elements;
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        out.x = e[0] * x + e[4] * y + e[8] * z + e[12];
+        out.y = e[1] * x + e[5] * y + e[9] * z + e[13];
+        out.z = e[2] * x + e[6] * y + e[10] * z + e[14];
+        return out;
+      };
+      const geoFromTris = (src, tris) => {
+        const pos = src.attributes.position, nor = src.attributes.normal, uv = src.attributes.uv;
+        const idx = src.index;
+        const triAt = (t) => idx ? [idx.getX(t * 3), idx.getX(t * 3 + 1), idx.getX(t * 3 + 2)] : [t * 3, t * 3 + 1, t * 3 + 2];
+        const n = tris.length * 3;
+        const p = new Float32Array(n * 3), nn = nor ? new Float32Array(n * 3) : null, uu = uv ? new Float32Array(n * 2) : null;
+        let k = 0;
+        for (const t of tris) {
+          for (const i of triAt(t)) {
+            p[k * 3] = pos.getX(i); p[k * 3 + 1] = pos.getY(i); p[k * 3 + 2] = pos.getZ(i);
+            if (nn) { nn[k * 3] = nor.getX(i); nn[k * 3 + 1] = nor.getY(i); nn[k * 3 + 2] = nor.getZ(i); }
+            if (uu) { uu[k * 2] = uv.getX(i); uu[k * 2 + 1] = uv.getY(i); }
+            k++;
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+        if (nn) g.setAttribute('normal', new THREE.BufferAttribute(nn, 3));
+        else g.computeVertexNormals();
+        if (uu) g.setAttribute('uv', new THREE.BufferAttribute(uu, 2));
+        return g;
+      };
+      const liftMesh = (o) => {
+        const geo = o.geometry;
+        if (!geo || !geo.attributes || !geo.attributes.position) {
+          const box = new THREE.Box3().setFromObject(o);
+          if (box.isEmpty()) return;
+          const partDy = pointRoofLift((box.min.x + box.max.x) / 2 + CX, (box.min.z + box.max.z) / 2 + CZ);
+          if (partDy) { o.position.y += partDy; o.userData.roofLifted = true; }
+          return;
+        }
+        o.updateWorldMatrix(true, false);
+        const idx = geo.index;
+        const nTri = Math.floor((idx ? idx.count : geo.attributes.position.count) / 3);
+        if (nTri < 1) return;
+        const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+        const triAt = (t) => idx ? [idx.getX(t * 3), idx.getX(t * 3 + 1), idx.getX(t * 3 + 2)] : [t * 3, t * 3 + 1, t * 3 + 2];
+        const buckets = new Map();
+        for (let t = 0; t < nTri; t++) {
+          const tri = triAt(t);
+          worldP(o, tri[0], a); worldP(o, tri[1], b); worldP(o, tri[2], c);
+          const dy = pointRoofLift((a.x + b.x + c.x) / 3 + CX, (a.z + b.z + c.z) / 3 + CZ);
+          if (!buckets.has(dy)) buckets.set(dy, []);
+          buckets.get(dy).push(t);
+        }
+        const entries = [...buckets.entries()].sort((x, y) => x[0] - y[0]);
+        if (entries.length <= 1) {
+          const dy = (entries[0] && entries[0][0]) || 0;
+          if (dy) { o.position.y += dy; o.userData.roofLifted = true; }
+          return;
+        }
+        const [dy0, tris0] = entries[0];
+        o.geometry = geoFromTris(geo, tris0);
+        if (dy0) { o.position.y += dy0; o.userData.roofLifted = true; }
+        for (const [dy, tris] of entries.slice(1)) {
+          const clone = o.clone();
+          clone.geometry = geoFromTris(geo, tris);
+          clone.position.copy(o.position);
+          if (dy0) clone.position.y -= dy0;
+          if (dy) { clone.position.y += dy; clone.userData.roofLifted = true; }
+          else { clone.userData.roofLifted = false; }
+          o.parent.add(clone);
+        }
+      };
+      const liftPart = (o) => {
+        if (o.userData.roofSpec || o.userData.specU || o.userData.flatRoof || o.userData.wallInfill) return;
+        if (o.children && o.children.length && !o.isMesh) {
+          for (const ch of o.children) liftPart(ch);
+          return;
+        }
+        if (o.isMesh) liftMesh(o);
+      };
+      for (const o of [...roof.children]) liftPart(o);
     }
   }
   // Engine-level wall-top closure: where a full-height wall stops at its plate but the roof rises above it (vaulted
@@ -5049,10 +5121,30 @@ function loop() {
   updateDoors(dt);
   walkAudio.update(walkAudioState());
   updateNorth();
-  if (labelsOn && labels) for (const o of labels.children) {
-    const wp = o.getWorldPosition(new THREE.Vector3());
-    const near = mode !== 'walk' || Math.hypot(wp.x - camera.position.x, wp.z - camera.position.z) < 16;
-    o.visible = near && !o.userData.suppressed && labelLayerVisible(o);
+  if (labelsOn && labels) {
+    const el = renderer.domElement;
+    const sw = el.clientWidth || 1, sh = el.clientHeight || 1;
+    const wp = new THREE.Vector3();
+    const cand = [];
+    for (const o of labels.children) {
+      if (o.userData.suppressed || !labelLayerVisible(o)) { o.visible = false; continue; }
+      o.getWorldPosition(wp);
+      const near = mode !== 'walk' || Math.hypot(wp.x - camera.position.x, wp.z - camera.position.z) < 16;
+      if (!near) { o.visible = false; continue; }
+      wp.project(camera);
+      if (wp.z < -1 || wp.z > 1) { o.visible = false; continue; }
+      const sx = (wp.x * 0.5 + 0.5) * sw, sy = (-wp.y * 0.5 + 0.5) * sh;
+      const name = String(o.userData.roomName || '');
+      const tw = name.length * 7.2 + 20, th = o.userData.minor ? 16 : 32;
+      cand.push({ o, sx, sy, tw, th, area: o.userData.area || 0, minor: !!o.userData.minor });
+    }
+    cand.sort((a, b) => (b.area - (b.minor ? 80 : 0)) - (a.area - (a.minor ? 80 : 0)));
+    const kept = [];
+    for (const c of cand) {
+      const hit = kept.some((k) => Math.abs(c.sx - k.sx) < (c.tw + k.tw) / 2 && Math.abs(c.sy - k.sy) < (c.th + k.th) / 2);
+      c.o.visible = !hit;
+      if (!hit) kept.push(c);
+    }
   }
   if (fires.length) {
     const t = performance.now() / 1000;
