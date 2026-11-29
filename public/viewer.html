@@ -19,6 +19,7 @@
   .btns button.on{background:var(--acc);color:#1d1d1d;border-color:var(--acc)}
   #help{font-size:12px;opacity:.85;margin-top:8px;line-height:1.35}
   #hud.collapsed .btns,#hud.collapsed #help,#hud.collapsed .sub,#hud.collapsed #siteHud,#hud.collapsed #sponsorHud{display:none}
+  #hud h1{padding-right:22px}
   #toggleHud{position:absolute;right:8px;top:6px;background:none;border:0;color:var(--fg);font-size:16px;cursor:pointer;opacity:.8}
   #north{position:fixed;right:14px;top:14px;z-index:5;width:88px;border-radius:16px;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4px 4px 6px;box-shadow:0 4px 18px rgba(0,0,0,.25);color:#fff}
   #north svg{width:80px;height:80px;transition:none;display:block}
@@ -92,6 +93,9 @@
   body.embed{--tbh:0px}
   body.embed #hud,body.embed #north{top:12px !important}
   @media (max-width:420px){#topbar .brand{display:none}}
+  /* Phone: Save / Export sat past the right edge with no way to reach them, and the compass covered the
+     panel's collapse button. Let the action row scroll like the home tabs, and keep the panel clear of the compass. */
+  @media (max-width:600px){.topbar-actions{flex-shrink:1;min-width:0;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none}.topbar-actions::-webkit-scrollbar{display:none}.topbar-actions>*{flex-shrink:0}#hud{box-sizing:border-box;max-width:calc(100vw - 112px)}}
   @media (max-width:600px){#topbar .brand{display:none}#topbar{padding:6px 8px;gap:6px}#topbar .back,#saveWrap .save-ctl,#editPlanBtn{font-size:12px;padding:5px 10px}#favBtn{width:30px;height:30px}#tabs button{font-size:12px;padding:5px 10px}}
 
   #costPill{display:inline-flex;align-items:center;flex-shrink:0;font:inherit;font-size:13px;font-weight:750;white-space:nowrap;border:1px solid rgba(224,169,90,.55);border-radius:999px;padding:6px 12px;background:rgba(224,169,90,.16);color:#f4f1ea;cursor:pointer}

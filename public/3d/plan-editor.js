@@ -7,6 +7,7 @@ import {
 } from './furniture.js';
 import { FLOOR_GROUPS, FLOOR_LIST, isFloorId, floorIsPlank, floorSwatchUrl } from './flooring.js';
 import { roomStory, hasFloor2, roomsOnStory } from './story.js';
+import { sanitizeExteriorFinishes } from './exterior-presets.js';
 
 const STORE_PREFIX = 'peakstead-plan-v1:';
 
@@ -165,6 +166,7 @@ function sanitizeFinishes(f) {
     }
     if (Object.keys(rr).length) out.floorRots = rr;
   }
+  sanitizeExteriorFinishes(f, out);
   return Object.keys(out).length ? out : undefined;
 }
 export const WALL_PALETTE = [
@@ -1087,12 +1089,43 @@ export function mountPlanEditor(ctrl) {
     if (allowClear) { const x = el('button', { type: 'button', class: 'sw-clear', text: 'Default' }); x.onclick = () => onPick(null); box.appendChild(x); }
     return box;
   }
+  // Exterior: a whole-house preset, then siding / roof / trim one at a time. Saved choices override the
+  // home's default preset; "Home default" clears the override.
+  function renderExterior(body, fin, set) {
+    const X = ctrl.exterior; if (!X) return;
+    const dot = (c) => { const d = el('span', { class: 'hwdot' }); d.style.background = c; return d; };
+    const list = (id, opts, cur, onPick) => {
+      const w = el('div', { class: 'hwlist', id });
+      for (const [k, lab, col] of opts) {
+        const b = el('button', { type: 'button', class: 'hw' + ((cur || '') === k ? ' on' : ''), 'data-ext': k });
+        b.append(dot(col), document.createTextNode(lab));
+        b.onclick = () => onPick(k || null);
+        w.appendChild(b);
+      }
+      return w;
+    };
+    const def = X.current(), active = X.active();
+    const defLab = def === 'original' ? 'As drawn' : (X.styles[def]?.label || def);
+    body.appendChild(el('h3', { text: 'Exterior' }));
+    body.appendChild(el('small', { text: 'Now: ' + (active === 'original' ? 'As drawn' : (X.styles[active]?.label || active)) + '. Siding, roof and trim below override the style one at a time.' }));
+    const sw = (st) => (X.sidings[st?.siding]?.ext || '#ccc');
+    body.appendChild(list('extStyleList', [['', 'Home default (' + defLab + ')', 'linear-gradient(135deg,#f4f3ef,#2a2c2f)']]
+      .concat(Object.entries(X.styles).map(([k, st]) => [k, st.label, sw(st)]))
+      .concat([['original', 'As drawn', '#d9d4ca']]), fin.extStyle, (k) => set({ extStyle: k, siding: null, roofFinish: null, trim: null })));
+    body.appendChild(el('label', { text: 'Siding' }));
+    body.appendChild(list('extSidingList', [['', 'Style default', 'linear-gradient(135deg,#f4f3ef,#77736c)']].concat(Object.entries(X.sidings).map(([k, v]) => [k, v.label, v.ext])), fin.siding, (k) => set({ siding: k })));
+    body.appendChild(el('label', { text: 'Roof' }));
+    body.appendChild(list('extRoofList', [['', 'Style default', 'linear-gradient(135deg,#c4c9ce,#2e2f31)']].concat(Object.entries(X.roofs).map(([k, v]) => [k, v.label, v.roof])), fin.roofFinish, (k) => set({ roofFinish: k })));
+    body.appendChild(el('label', { text: 'Trim & window frames' }));
+    body.appendChild(list('extTrimList', [['', 'Style default', 'linear-gradient(135deg,#f4f2ec,#1d1e20)']].concat(Object.entries(X.trims).map(([k, v]) => [k, v.label, v.trim])), fin.trim, (k) => set({ trim: k })));
+  }
   function renderColors(body) {
     const fin = ctrl.getFinishes ? ctrl.getFinishes() : {};
     const ok = canEdit();
     const set = (patch) => { pushUndo(); ctrl.setFinishes(patch); persist(); render(); };
     body.appendChild(el('p', { id: 'editHint', text: ok ? 'Colors apply live. Pick a whole-house wall color, then override single rooms; door colors, kitchen cabinets, tiles, and the fixture/hardware finish work the same way. Per-door colors: Doors tab. Per-item metal finish: select the item.' : 'View only.' }));
     if (!ok) return;
+    renderExterior(body, fin, set);
     body.appendChild(el('h3', { text: 'Wall paint — whole house' }));
     body.appendChild(swatches(WALL_PALETTE, fin.wall, (c) => set({ wall: c }), true));
     body.appendChild(el('h3', { text: 'Wall paint — one room' }));

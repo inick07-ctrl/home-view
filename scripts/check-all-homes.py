@@ -172,6 +172,44 @@ async (opts) => {
 }
 """
 
+GARAGE = r"""
+() => {
+  // Every garage must show its overhead doors from outside: each opening that leads from outdoors into a
+  // garage room (>= 5.9 ft wide, >= 6.8 ft tall, door not removed) needs a built, visible sectional door.
+  const d = window.app.dbg(), M = d.M, fails = [];
+  const GRX = /garage|\bbay\b|\bshop\b/i;
+  const garages = (M.rooms || []).filter((r) => GRX.test(r[0] || '') && !/carport/i.test(r[0] || ''));
+  const inside = (x, y) => M.rooms.some((r) => !(r[7] && r[7].outside) && x > r[3] && x < r[5] && y > r[4] && y < r[6]);
+  const inG = (x, y) => garages.some((r) => x > r[3] && x < r[5] && y > r[4] && y < r[6]);
+  const expected = [];
+  let removed = 0;
+  for (const r of (M.walls.door || [])) {
+    const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
+    const w = horiz ? r[2] - r[0] : r[3] - r[1], t = horiz ? r[3] - r[1] : r[2] - r[0], top = r[4] == null ? 7 : r[4];
+    const cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2, dd = t / 2 + 1.2;
+    const A = horiz ? [cx, cy - dd] : [cx - dd, cy], B = horiz ? [cx, cy + dd] : [cx + dd, cy];
+    const toGarage = (inG(...A) && !inside(...B)) || (inG(...B) && !inside(...A));
+    const opt = (r[7] && typeof r[7] === 'object') ? r[7] : {};
+    if (!(toGarage || opt.garage) || w < 5.9 || top < 6.8 || top > 14.5) continue;
+    if (opt.noLeaf) { removed++; continue; }
+    expected.push([cx, cy, +w.toFixed(1)]);
+  }
+  const built = window.app.getGarageDoors();
+  let visible = 0, total = 0;
+  d.root.traverse((o) => { if (o.userData && o.userData.garageDoor) { total++; let v = true, q = o; while (q) { if (!q.visible) v = false; q = q.parent; } if (v) visible++; } });
+  if (garages.length && !expected.length && !removed) fails.push('garage has no overhead door openings at all (' + garages.map((g) => g[0]).join(', ') + ')');
+  for (const [cx, cy, w] of expected) {
+    if (!built.some((g) => Math.abs(g.cx - cx) < 0.8 && Math.abs(g.cy - cy) < 0.8)) fails.push('missing overhead garage door at (' + cx.toFixed(1) + ', ' + cy.toFixed(1) + ') ' + w + ' ft wide');
+  }
+  if (visible < total) fails.push((total - visible) + ' garage door(s) hidden in the exterior view');
+  // room names must not float on top of the roof in the exterior view
+  let labs = 0;
+  d.root.traverse((o) => { if (o.isCSS2DObject && o.visible && o.element && /label/.test(o.element.className || '')) { let v = true, q = o; while (q) { if (!q.visible) v = false; q = q.parent; } if (v) labs++; } });
+  if (labs) fails.push(labs + ' room labels drawn over the roof in the exterior view');
+  return { fails, garages: garages.length, expected: expected.length, built: built.length, visible };
+}
+"""
+
 TOP = r"""
 async () => {
   const THREE = await import('three');
@@ -289,6 +327,8 @@ def main():
                 r = pg.evaluate(PROBE, {"expectTwo": False, "baseHeated": None})
                 base = r["heated"]
                 home_fails += r["fails"]
+                gd = pg.evaluate(GARAGE)
+                home_fails += gd["fails"]
                 pg.click("#bRoof")
                 pg.wait_for_timeout(200)
                 t0 = pg.evaluate(TOP)
@@ -329,7 +369,7 @@ def main():
                     home_fails.append(f"page errors: {fatal[:2]}")
                 warns = r.get("warns") or []
                 status = "OK  " if not home_fails else "FAIL"
-                print(f"{status}  {ex:15s} roof:{r['roofMeshes']:>3} meshes  windows:{r['windows']:>3}  walls:{r['wallMeshes']:>4}  sf:{base}  porches:{r['porches']}  {heal_note}", flush=True)
+                print(f"{status}  {ex:15s} roof:{r['roofMeshes']:>3} meshes  windows:{r['windows']:>3}  walls:{r['wallMeshes']:>4}  sf:{base}  porches:{r['porches']}  garage doors:{gd['built']}/{gd['expected']}  {heal_note}", flush=True)
                 for f in home_fails:
                     print(f"      - {f}", flush=True)
                 for w in warns:

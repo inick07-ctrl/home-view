@@ -10,6 +10,7 @@ import { solveLayout, validateLayout, itemBlocksCirculation } from './furniture-
 import { mountPlanEditor, cloneWalls, cloneRooms, cloneItems, cloneRoofs, loadLocalLayout, saveLocalLayout, sanitizeLayout } from './plan-editor.js';
 import { createWalkAudio } from './walk-audio.js';
 import { mountPlanExport, setPlan2d, openExportDialog, exportPlansPdf, buildPlanSvgSet, loadPlanInfo, savePlanInfo } from './plan-export.js';
+import { EXTERIOR_STYLES, SIDINGS, ROOFS, TRIMS, exteriorStyleFor, resolveExteriorMaterials } from './exterior-presets.js';
 import { installRenderQuality, isCoarseDevice, readQualityMode, writeQualityMode, startingLevel } from './render-quality.js';
 import { parseFacing, facingBearing, modelAzimuthForCompass, solarPosition, solarHourFromSlider, sliderFromSolarHour, formatSolarHour, seasonDate, sunArcSamples, seasonLabel, resolveObserver, DAYLIGHT_END, DEFAULT_FACING, SEASONS, isoDate, parseISODate } from './sun-path.js';
 import { FLOOR_CATALOG, resolveFloorId, floorRotDeg, floorMaterial, floorScale, clearFloorMaterialCache } from './flooring.js';
@@ -165,15 +166,28 @@ const TEX = {
       g.fillRect(rnd(i + 1) * s, rnd(i + 2) * s, 3, 3);
     }
   }, 256),
+  // ---- exterior presets (exterior-presets.js) ----
+  // horizontal lap siding, ~6" exposure; painted white or greige
+  lapWhite: canvasTex((g, s) => { const n = 12; g.fillStyle = '#f5f4f0'; g.fillRect(0, 0, s, s); for (let i = 0; i < n; i++) { const y = i * s / n; g.fillStyle = 'rgba(0,0,0,.13)'; g.fillRect(0, y + s / n - 3, s, 3); g.fillStyle = 'rgba(255,255,255,.55)'; g.fillRect(0, y, s, 2); } }),
+  lapGreige: canvasTex((g, s) => { const n = 12; g.fillStyle = '#77736c'; g.fillRect(0, 0, s, s); for (let i = 0; i < n; i++) { const y = i * s / n, v = rnd(i + 17) * 8; g.fillStyle = `rgba(${120 + v},${116 + v},${108 + v},.35)`; g.fillRect(0, y + 2, s, s / n - 5); g.fillStyle = 'rgba(0,0,0,.30)'; g.fillRect(0, y + s / n - 3, s, 3); g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(0, y, s, 2); } }),
+  // cream hand-troweled stucco
+  stucco: canvasTex((g, s) => { g.fillStyle = '#e9e0cf'; g.fillRect(0, 0, s, s); for (let i = 0; i < 2200; i++) { const v = rnd(i) > .5 ? 255 : 150; g.fillStyle = `rgba(${v},${v - 6},${v - 20},${0.04 + rnd(i + 4) * 0.05})`; g.beginPath(); g.arc(rnd(i + 1) * s, rnd(i + 2) * s, 1 + rnd(i + 3) * 5, 0, 6.3); g.fill(); } }, 256),
+  // weathered gray cedar shakes for gable accents
+  shake: canvasTex((g, s) => { g.fillStyle = '#8d9094'; g.fillRect(0, 0, s, s); const rows = 8; let i = 0; for (let y = 0; y < rows; y++) { let x = -rnd(y + 90) * s * 0.15; while (x < s) { const w = s * (0.07 + rnd(i + 5) * 0.08), v = 128 + rnd(i) * 34; g.fillStyle = `rgb(${v},${v + 2},${v + 6})`; g.fillRect(x + 1, y * s / rows + 1, w - 2, s / rows - 2); g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(x, (y + 1) * s / rows - 3, w, 3); x += w; i++; } } }, 256),
+  // silver / galvalume standing-seam metal roof
+  silverMetal: canvasTex((g, s) => { const gr = g.createLinearGradient(0, 0, s, 0); gr.addColorStop(0, '#b9bec3'); gr.addColorStop(0.5, '#cdd2d6'); gr.addColorStop(1, '#b9bec3'); g.fillStyle = gr; g.fillRect(0, 0, s, s); for (let i = 0; i < 4; i++) { g.fillStyle = 'rgba(255,255,255,.55)'; g.fillRect(i * s / 4, 0, 3, s); g.fillStyle = 'rgba(60,66,72,.45)'; g.fillRect(i * s / 4 + 3, 0, 2, s); } }),
+  // warm natural cedar boards (barn accents)
+  cedar: canvasTex((g, s) => { const n = 8; for (let i = 0; i < n; i++) { const v = 150 + rnd(i + 31) * 30; g.fillStyle = `rgb(${v + 20},${v - 25},${v - 70})`; g.fillRect(i * s / n, 0, s / n, s); g.fillStyle = 'rgba(40,20,5,.45)'; g.fillRect(i * s / n, 0, 2, s); } }),
 };
 TEX.grass.repeat.set(90, 90);
-const TEXSCALE = { whiteBoard: 6, ledgestone: 5, wood: 6, tile: 4, subway: 3, concrete: 10, porch: 4, gym: 4, stone: 3, terrace: 6, paver: 6, board: 4, brick: 5, metal: 6, shingle: 4, darkShingle: 5, limewash: 8, palePlaster: 10, lightOak: 5, walnutPlank: 5, slate: 8, lightStone: 3 };
+const TEXSCALE = { lapWhite: 6, lapGreige: 6, stucco: 8, shake: 4, silverMetal: 6, cedar: 5, whiteBoard: 6, ledgestone: 5, wood: 6, tile: 4, subway: 3, concrete: 10, porch: 4, gym: 4, stone: 3, terrace: 6, paver: 6, board: 4, brick: 5, metal: 6, shingle: 4, darkShingle: 5, limewash: 8, palePlaster: 10, lightOak: 5, walnutPlank: 5, slate: 8, lightStone: 3 };
 const MAT = {};
 for (const k of ['subway', 'concrete', 'porch', 'gym', 'terrace', 'paver']) MAT[k] = new THREE.MeshLambertMaterial({ map: TEX[k] });
 for (const k of ['wood', 'tile', 'stone']) MAT[k] = new THREE.MeshStandardMaterial({ map: TEX[k], roughness: 0.72, metalness: 0.04 });
 MAT.brick = new THREE.MeshStandardMaterial({ map: TEX.brick, roughness: .95 });
 MAT.board = new THREE.MeshStandardMaterial({ map: TEX.board, roughness: .85 });
 MAT.whiteBoard = new THREE.MeshStandardMaterial({ map: TEX.whiteBoard, roughness: .82 });
+for (const k of ['lapWhite', 'lapGreige', 'stucco', 'shake', 'cedar']) MAT[k] = new THREE.MeshStandardMaterial({ map: TEX[k], roughness: k === 'cedar' ? .7 : .88 });
 MAT.ledgestone = new THREE.MeshStandardMaterial({ map: TEX.ledgestone, roughness: .95 });
 MAT.glass = new THREE.MeshStandardMaterial({ color: '#9fd0ee', roughness: .1, metalness: .1, transparent: true, opacity: .45, side: THREE.DoubleSide });
 MAT.water = new THREE.MeshStandardMaterial({ color: '#36b3d9', roughness: .08, metalness: .15, transparent: true, opacity: .88, emissive: '#0b4f66', emissiveIntensity: .25 });
@@ -1199,8 +1213,8 @@ function refreshItems() {
   if (floorCtx && JSON.stringify({ holes: stairHoles().map(h => h.map(v => +v.toFixed(2))), fills: loftFills().map(h => h.map(v => +v.toFixed(2))) }) !== floorSig) buildFloors();
   while (itemsGroup.children.length) itemsGroup.remove(itemsGroup.children[0]);
   const mt = M?.materials || {};
-  const roofCol = mt.roof || ({ metal: '#2b2c2e', darkShingle: '#2e2f31', shingle: '#5d5952' }[mt.roofTex] || '#3a3b3d');
-  const ctx = { Wx, Wz, ceiling: (M?.wallH || 9), house: { ext: mt.ext || '#e9e5dc', trim: mt.trim || (new THREE.Color(mt.ext || '#ffffff').getHSL({}).l < 0.35 ? '#1d1e20' : '#f4f2ec'), roof: roofCol, metal: mt.roofTex === 'metal' } };
+  const roofCol = mt.roof || ({ metal: '#2b2c2e', darkShingle: '#2e2f31', shingle: '#5d5952', silverMetal: '#c4c9ce' }[mt.roofTex] || '#3a3b3d');
+  const ctx = { Wx, Wz, ceiling: (M?.wallH || 9), house: { ext: mt.ext || '#e9e5dc', trim: mt.trim || (new THREE.Color(mt.ext || '#ffffff').getHSL({}).l < 0.35 ? '#1d1e20' : '#f4f2ec'), roof: roofCol, metal: mt.roofTex === 'metal' || mt.roofTex === 'silverMetal' } };
   for (const rec of [...currentItems, ...(dressItems || [])]) {
     if (isWallHungType(rec.type) && !wallDecorOn) continue;
     if (isWallHungType(rec.type) && rec.wallRef && M && !wallStillExists(rec.wallRef, M.walls)) continue;
@@ -2440,6 +2454,7 @@ function setFinishesOp(patch) {
   if (next.floorRots) { for (const k of Object.keys(next.floorRots)) if (next.floorRots[k] == null || next.floorRots[k] === '') delete next.floorRots[k]; if (!Object.keys(next.floorRots).length) delete next.floorRots; }
   const doorsChanged = next.doorInt !== finishes.doorInt || next.doorExt !== finishes.doorExt;
   const hwChanged = next.hardware !== finishes.hardware;
+  const extChanged = ['extStyle', 'siding', 'roofFinish', 'trim'].some((k) => next[k] !== finishes[k]);
   const cabChanged = next.cabinet !== finishes.cabinet || next.island !== finishes.island;
   const tilesChanged = JSON.stringify(next.tiles || {}) !== JSON.stringify(finishes.tiles || {});
   const floorsChanged = tilesChanged
@@ -2448,6 +2463,7 @@ function setFinishesOp(patch) {
     || JSON.stringify(next.roomFloors || {}) !== JSON.stringify(finishes.roomFloors || {})
     || JSON.stringify(next.floorRots || {}) !== JSON.stringify(finishes.floorRots || {});
   finishes = next;
+  if (extChanged) { rebuildPlan(); return finishes; } // siding / roof / trim rebuild the shell; rebuildPlan keeps the view
   applyWallPaint();
   if (doorsChanged) rebuildDoorsOnly();
   if (hwChanged) applyHardwareDoors();
@@ -3279,6 +3295,7 @@ function ensureEditor() {
     doorList, removeDoor: removeDoorOp, restoreDoor: restoreDoorOp, setDoorColor: setDoorColorOp,
     garageSize: garageSizeOp, addGarageDoor: addGarageDoorOp, garageWallInfo: (k, i) => !!garageWallInfo(k, i),
     getFinishes: () => finishes, setFinishes: setFinishesOp, hwFinishes: HW_FINISHES,
+    exterior: { styles: EXTERIOR_STYLES, sidings: SIDINGS, roofs: ROOFS, trims: TRIMS, current: () => exteriorStyleFor(M?.id || currentId, SRC.kind === 'example', {}) , active: () => exteriorStyleFor(M?.id || currentId, SRC.kind === 'example', finishes) },
     getLevel: () => currentLevel, setLevel, hasFloor2: () => hasFloor2(M),
     getFloor2User: () => !!(M && M.floor2User && hasFloor2(M)),
     addFloor2: addFloor2Op, removeFloor2: removeFloor2Op,
@@ -3324,6 +3341,8 @@ function buildModel(model, opts = {}) {
   M.floor2User = !!(layout && layout.floor2User && hasFloor2(M));
   if (M.walls) pruneOrphanOpenings(M.walls);
   finishes = (layout && layout.finishes && typeof layout.finishes === 'object') ? JSON.parse(JSON.stringify(layout.finishes)) : {};
+  // Exterior look: saved owner choices > this example's default preset > the model file's own materials.
+  M.materials = resolveExteriorMaterials((srcModel.rooms ? srcModel : model).materials, M.id || currentId, SRC.kind === 'example', finishes);
   deletedRooms = (layout && Array.isArray(layout.deleted)) ? JSON.parse(JSON.stringify(layout.deleted)) : [];
   if (deletedRooms.length && Array.isArray(M.ceilings)) M.ceilings = M.ceilings.filter(c => !deletedRooms.some(d => { const cx = (c[0] + c[2]) / 2, cy = (c[1] + c[3]) / 2; return cx > d.rect[0] && cx < d.rect[2] && cy > d.rect[1] && cy < d.rect[3] && !roomAtPt(cx, cy); }));
   loadedModel = M;
@@ -3364,6 +3383,7 @@ function buildModel(model, opts = {}) {
   });
   const WS = M.walls;
   sanitizeWalls(WS);
+  flagPerimeterDoors(WS);
   clipCounters(WS, M.rooms);
   const wallHNum = (r, fallback) => (typeof r[4] === 'number' && Number.isFinite(r[4]) ? r[4] : fallback);
   const winHead = (r) => (typeof r[5] === 'number' ? r[5] : 7);
@@ -3932,10 +3952,11 @@ function buildModel(model, opts = {}) {
   roof = new THREE.Group(); roof.visible = roofOn; root.add(roof);
   for (const c of [...furn.children]) if (c.userData.roofPart) roof.add(c);
   const roofTex = TEX[mats.roofTex || 'shingle'];
-  const roofTop = new THREE.MeshStandardMaterial({ map: roofTex, color: '#ffffff', roughness: mats.roofTex === 'metal' ? .45 : .85, metalness: mats.roofTex === 'metal' ? .35 : 0, side: THREE.FrontSide });
+  const metalRoof = mats.roofTex === 'metal' || mats.roofTex === 'silverMetal';
+  const roofTop = new THREE.MeshStandardMaterial({ map: roofTex, color: '#ffffff', roughness: metalRoof ? (mats.roofTex === 'silverMetal' ? .38 : .45) : .85, metalness: metalRoof ? (mats.roofTex === 'silverMetal' ? .5 : .35) : 0, side: THREE.FrontSide });
   const roofUnder = new THREE.MeshStandardMaterial({ color: mats.roofUnder || '#d9d4ca', roughness: .9, side: THREE.BackSide, ...(mats.roofUnderGlow ? { emissive: mats.roofUnder || '#d9d4ca', emissiveIntensity: mats.roofUnderGlow } : {}) });
   const gableInside = new THREE.MeshStandardMaterial({ color: mats.int || '#f8f6f1', roughness: .95, side: THREE.BackSide });
-  const gableMat = { int: intMat, ext: extMat, brick: MAT.brick, board: MAT.board, glass: MAT.glass, whiteBoard: MAT.whiteBoard };
+  const gableMat = { int: intMat, ext: extMat, brick: MAT.brick, board: MAT.board, glass: MAT.glass, whiteBoard: MAT.whiteBoard, shake: MAT.shake, cedar: MAT.cedar, stucco: MAT.stucco };
   // model-authored roof skins (e.g. valley infill where a wing roof dies into a taller cross gable)
   for (const c of [...roof.children]) if (c.userData.roofSkin) { c.material = roofTop; const u = new THREE.Mesh(c.geometry, roofUnder); roof.add(u); }
   // Eaves/rakes that would push through a wall into a neighbouring heated room (a porch shed or a lower wing
@@ -4294,6 +4315,9 @@ function buildModel(model, opts = {}) {
   // rooms, cross gables, wings under a taller roof), fill the wall up to the roof underside so walk-through never
   // sees over a partition into the next room's attic, or out to the sky. Inset inside the wall so it never z-fights
   // with model-authored gables; lives in the roof group so it hides with the roof / cutaway.
+  // Infill tops stop a few inches under the roof sheet. At 0.03 ft they z-fought with the shingles (and
+  // poked through between 1 ft samples at valleys), drawing white dashed lines across roofs from outside.
+  const INFILL_GAP = 0.22;
   if (M.buildType !== 'aframe' && !M.noWallInfill) {
     root.updateMatrixWorld(true);
     const hitMeshes = roof.children.filter(c => c.isMesh && (c.material === roofUnder || c.userData.flatRoof));
@@ -4335,7 +4359,7 @@ function buildModel(model, opts = {}) {
         // carry the wall on up to the taller roof, sided on the face the lower roof covers
         if (g0 - h0 > 0.25 || g1 - h1 > 0.25) {
           const inSpec = (pt) => sp0 && pt[0] > Math.min(sp0.x0, sp0.x1) && pt[0] < Math.max(sp0.x0, sp0.x1) && pt[1] > Math.min(sp0.y0, sp0.y1) && pt[1] < Math.max(sp0.y0, sp0.y1);
-          const b0 = Math.max(h0, top) - 0.05, b1 = Math.max(h1, top) - 0.05, c0 = Math.max(g0, b0) - 0.03, c1 = Math.max(g1, b1) - 0.03;
+          const b0 = Math.max(h0, top) - 0.05, b1 = Math.max(h1, top) - 0.05, c0 = Math.max(g0, b0) - INFILL_GAP, c1 = Math.max(g1, b1) - INFILL_GAP;
           for (const side of [-1, 1]) {
             const P = (u, y) => horiz ? new THREE.Vector3(Wx(u), y, Wz(my + side * ti)) : new THREE.Vector3(Wx(mx + side * ti), y, Wz(u));
             const sp = side < 0 ? sA : sB, isIn = side < 0 ? inA : inB;
@@ -4350,7 +4374,7 @@ function buildModel(model, opts = {}) {
           { const cl = ext ? facesE : facesI; if (cn.y < 0) quad(cl, c[0], c[3], c[2], c[1]); else quad(cl, ...c); }
         }
         if (h0 - top < 0.25 && h1 - top < 0.25) continue;
-        const y0 = top - 0.02, a0 = Math.max(h0, top) - 0.03, a1 = Math.max(h1, top) - 0.03;
+        const y0 = top - 0.02, a0 = Math.max(h0, top) - INFILL_GAP, a1 = Math.max(h1, top) - INFILL_GAP;
         for (const side of [-1, 1]) {
           const P = (u, y) => horiz ? new THREE.Vector3(Wx(u), y, Wz(my + side * ti)) : new THREE.Vector3(Wx(mx + side * ti), y, Wz(u));
           const isIn = side < 0 ? inA : inB;
@@ -4468,7 +4492,7 @@ function setMode(m, instant = false) {
   const size = Math.max(BW, BH, 48) / 91; // keep tiny homes and short trailers in frame
   const hp = housePose();
   if (m === 'orbit') {
-    const k = Math.max(0.85, 0.95 / camera.aspect) * size;
+    const k = Math.max(0.85, (camera.aspect < 0.8 ? 1.2 : 0.95) / camera.aspect) * size; // portrait phones: keep the whole house in frame
     const pos = new THREE.Vector3(52, 66, 92).multiplyScalar(k).add(new THREE.Vector3(hp.x, 0, hp.z)), tgt = new THREE.Vector3(hp.x, 0, hp.z + 4);
     if (instant) { camera.position.copy(pos); orbit.target.copy(tgt); camera.lookAt(tgt); } else animateCam(pos, tgt);
   } else if (m === 'top') {
@@ -4507,7 +4531,7 @@ function setDollhouse(instant = false) {
   setRoof(false); setCut(false); setLabels(true);
   const size = Math.max(BW, BH, 48) / 91;
   const hp = housePose();
-  const k = Math.max(0.85, 0.95 / camera.aspect) * size;
+  const k = Math.max(0.85, (camera.aspect < 0.8 ? 1.2 : 0.95) / camera.aspect) * size; // portrait phones: keep the whole house in frame
   const pos = new THREE.Vector3(hp.x + 48 * k, 72 * k, hp.z + 58 * k);
   const tgt = new THREE.Vector3(hp.x, 0, hp.z);
   if (instant) { camera.position.copy(pos); orbit.target.copy(tgt); camera.lookAt(tgt); }
@@ -4883,7 +4907,9 @@ function doorInfo(r) {
   const pA = horiz ? [cx, cy - d] : [cx - d, cy], pB = horiz ? [cx, cy + d] : [cx + d, cy];
   const gA = roomAtPt(pA[0], pA[1], isGarageRoom), gB = roomAtPt(pB[0], pB[1], isGarageRoom);
   let garage = false, inward = 1;
-  if (opt.garage || (ext && width >= 7.5 && top <= 14.5)) {
+  // Plans drawn with narrow single bays (smith-11: 6'-4" doors into 7'-4" bays) still get overhead doors
+  // as long as the opening leads straight from outdoors into a garage room.
+  if (opt.garage || (ext && top <= 14.5 && (width >= 7.5 || (width >= 5.9 && top >= 6.8 && !!gA !== !!gB)))) {
     if (gA && !gB) { garage = true; inward = -1; } else if (gB && !gA) { garage = true; inward = 1; }
     else if (opt.garage) { garage = true; inward = insideAny(pB[0], pB[1]) ? 1 : -1; }
   }
@@ -4892,6 +4918,46 @@ function doorInfo(r) {
   return { horiz, width, thick, cx, cy, top, ext, garage, inward, noLeaf: !!opt.noLeaf, color: opt.color, style, panels: opt.panels || null, kind };
 }
 let gdoors = [];
+// Some auto-extracted plans (Willow Court) list exterior openings without the ext flag, so the
+// three overhead garage doors were classified as interior cased openings and never built. Any
+// door with a room on exactly one side sits on the building perimeter: mark it exterior so the
+// garage-door, casing and header logic treat it as an outside opening.
+function flagPerimeterDoors(WS) {
+  for (const r of (WS?.door || [])) {
+    if (!Array.isArray(r) || r[6]) continue;
+    const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
+    const thick = horiz ? r[3] - r[1] : r[2] - r[0], d = thick / 2 + 1.2;
+    const cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2, st = wallStory(r);
+    const a = horiz ? insideAny(cx, cy - d, st) : insideAny(cx - d, cy, st);
+    const b = horiz ? insideAny(cx, cy + d, st) : insideAny(cx + d, cy, st);
+    if (a !== b) r[6] = 1;
+  }
+  // Auto-extracted exterior openings can be drawn deeper than the wall that hosts them (Willow
+  // Court's garage doors run 0.23 ft past the siding). The header built above such an opening
+  // then pokes up through the eave and shows as a white strip on the roof. Trim each exterior
+  // opening to the depth of the wall pieces it sits between.
+  const ext = WS?.ext || [];
+  for (const r of (WS?.door || [])) {
+    if (!Array.isArray(r) || !r[6]) continue;
+    const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
+    const a0 = horiz ? r[0] : r[1], a1 = horiz ? r[2] : r[3];
+    const p0 = horiz ? r[1] : r[0], p1 = horiz ? r[3] : r[2];
+    let lo = Infinity, hi = -Infinity;
+    for (const w of ext) {
+      const wh = (w[2] - w[0]) >= (w[3] - w[1]);
+      if (wh !== horiz && Math.min(w[2] - w[0], w[3] - w[1]) > 0.05) continue;
+      const b0 = horiz ? w[0] : w[1], b1 = horiz ? w[2] : w[3];
+      const q0 = horiz ? w[1] : w[0], q1 = horiz ? w[3] : w[2];
+      if (q1 < p0 - 0.05 || q0 > p1 + 0.05) continue;
+      if (Math.abs(b1 - a0) > 0.35 && Math.abs(b0 - a1) > 0.35) continue;
+      lo = Math.min(lo, q0); hi = Math.max(hi, q1);
+    }
+    if (!(hi > lo)) continue;
+    const n0 = Math.max(p0, lo), n1 = Math.min(p1, hi);
+    if (n1 - n0 < 0.2 || (n0 - p0 < 0.05 && p1 - n1 < 0.05)) continue;
+    if (horiz) { r[1] = n0; r[3] = n1; } else { r[0] = n0; r[2] = n1; }
+  }
+}
 function ceilingHeightAt(fx, fy, fallback) {
   const list = M?.ceilings || [];
   for (const c of list) {
@@ -6348,6 +6414,9 @@ function buildInteriorLights() {
 
 function labelLayerVisible(o) {
   if (!labelsOn) return false;
+  // Exterior view (roof on): room names float on top of the shingles and show through the house,
+  // which reads as a glitch. They come back with the interior view; the Room names setting is kept.
+  if (roofOn && mode !== 'walk') return false;
   const st = o.userData && o.userData.story;
   const lv = o.userData && o.userData.level;
   if (hasFloor2(M)) {
