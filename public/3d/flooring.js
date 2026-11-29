@@ -202,4 +202,84 @@ export function sanitizeFloorRots(raw) {
   return Object.keys(out).length ? out : undefined;
 }
 
+
+function hexRgb(hex) {
+  const h = String(hex || '#c8b89a').replace('#', '');
+  const n = parseInt(h.length === 3 ? h[0]+h[0]+h[1]+h[1]+h[2]+h[2] : h.slice(0, 6), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+function rgbStr(r, g, b, a) {
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return a == null ? `rgb(${c(r)},${c(g)},${c(b)})` : `rgba(${c(r)},${c(g)},${c(b)},${a})`;
+}
+
+const _swatchCache = new Map();
+
+/** Small data-URL thumbnail of a catalog floor, for picker swatches. */
+export function floorSwatchUrl(id) {
+  const spec = FLOOR_CATALOG[id];
+  if (!spec) return '';
+  if (_swatchCache.has(id)) return _swatchCache.get(id);
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size; c.height = size;
+  const ctx = c.getContext('2d');
+  if (!ctx) return '';
+  const { r, g, b } = hexRgb(spec.color || '#d4c4a8');
+  const shade = (k) => rgbStr(r * k, g * k, b * k);
+  ctx.fillStyle = shade(0.72);
+  ctx.fillRect(0, 0, size, size);
+  if (spec.tile) {
+    const n = /ceramic/.test(spec.id) ? 6 : 4;
+    const grout = 2;
+    const cell = (size - grout) / n;
+    ctx.fillStyle = rgbStr(r * 0.45, g * 0.45, b * 0.45);
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        const k = 0.88 + ((i * 5 + j * 9) % 5) * 0.04;
+        ctx.fillStyle = shade(k);
+        ctx.fillRect(j * cell + grout * 0.5, i * cell + grout * 0.5, cell - grout, cell - grout);
+      }
+    }
+  } else if (spec.id === 'carpet') {
+    ctx.fillStyle = shade(1);
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 900; i++) {
+      const k = 0.7 + (i * 17 % 11) * 0.04;
+      ctx.fillStyle = shade(k);
+      ctx.fillRect((i * 13) % size, (i * 29) % size, 2, 2);
+    }
+  } else if (spec.id === 'polished-concrete' || spec.id === 'natural-stone' || spec.base === 'concrete' || spec.base === 'slate') {
+    ctx.fillStyle = shade(0.95);
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 80; i++) {
+      const k = 0.75 + (i * 13 % 9) * 0.04;
+      ctx.fillStyle = rgbStr(r * k, g * k, b * k, 0.55);
+      ctx.beginPath();
+      ctx.ellipse((i * 19) % size, (i * 31) % size, 4 + (i % 6), 3 + (i % 5), i, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    const rows = 5, h = size / rows;
+    for (let row = 0; row < rows; row++) {
+      let x = (row % 2) ? -10 : 0;
+      let col = 0;
+      while (x < size) {
+        const w = 16 + ((row * 7 + col * 3) % 9);
+        const k = 0.82 + ((row * 11 + col * 5) % 6) * 0.05;
+        ctx.fillStyle = shade(k);
+        ctx.fillRect(x + 1, row * h + 1, w - 2, h - 2);
+        ctx.fillStyle = rgbStr(r * 0.45, g * 0.4, b * 0.32, 0.35);
+        ctx.fillRect(x + w - 1, row * h + 1, 1, h - 2);
+        x += w;
+        col++;
+      }
+    }
+  }
+  const url = c.toDataURL('image/png');
+  _swatchCache.set(id, url);
+  return url;
+}
+
 export const FLOORING_CREDIT = 'Floor maps reuse CC0 textures from ambientCG (public/tex/LICENSE.txt) plus procedural plank and tile canvases in the viewer.';

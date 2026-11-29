@@ -5,7 +5,7 @@ import {
   newItemId, roomOfPoint, isOutdoorItem, isPorchLike, isCoveredPorch,
   isWallHungType, snapWallDecor,
 } from './furniture.js';
-import { FLOOR_GROUPS, FLOOR_LIST, isFloorId, floorIsPlank } from './flooring.js';
+import { FLOOR_GROUPS, FLOOR_LIST, isFloorId, floorIsPlank, floorSwatchUrl } from './flooring.js';
 import { roomStory, hasFloor2, roomsOnStory } from './story.js';
 
 const STORE_PREFIX = 'peakstead-plan-v1:';
@@ -409,6 +409,7 @@ export function mountPlanEditor(ctrl) {
     else if (tab === 'colors') renderColors(body);
     else if (tab === 'floors') renderFloors(body);
     else renderWalls(body);
+    renderFloorBar();
   }
 
   function renderItems(body) {
@@ -648,17 +649,22 @@ export function mountPlanEditor(ctrl) {
     if (lv === 'whole') return null;
     return 1;
   }
-  function renderFloorBar(body) {
-    const row = el('div', { class: 'row', id: 'floorBar' });
+  function renderFloorBar() {
+    const bar = $('editFloorBar');
+    if (!bar) return;
+    bar.innerHTML = '';
     const two = !!(ctrl.hasFloor2 && ctrl.hasFloor2());
     if (two) {
       for (const [id, lab] of [['floor1', 'Floor 1'], ['floor2', 'Floor 2'], ['whole', 'Whole home']]) {
-        const b = el('button', { type: 'button', text: lab, class: (ctrl.getLevel && ctrl.getLevel()) === id ? 'on' : '' });
+        const on = (ctrl.getLevel && ctrl.getLevel()) === id;
+        const b = el('button', { type: 'button', text: lab, class: on ? 'on' : '' });
+        if (on) b.setAttribute('aria-pressed', 'true');
         b.onclick = () => { if (ctrl.setLevel) ctrl.setLevel(id); render(); };
-        row.appendChild(b);
+        bar.appendChild(b);
       }
+      bar.classList.add('is-on');
     } else if (canEdit() && ctrl.addFloor2) {
-      row.appendChild(el('span', { text: 'This plan is one story.' }));
+      bar.appendChild(el('span', { text: 'This plan is one story.' }));
       const add = el('button', { type: 'button', class: 'primary', text: 'Add Floor 2' });
       add.onclick = () => {
         if (!confirm('Add a second floor copied from the heated first-floor rooms, plus a staircase linking the two? You can edit rooms on Floor 2 after it is added.')) return;
@@ -668,15 +674,16 @@ export function mountPlanEditor(ctrl) {
         persist();
         render();
       };
-      row.appendChild(add);
+      bar.appendChild(add);
+      bar.classList.add('is-on');
+    } else {
+      bar.classList.remove('is-on');
     }
-    if (row.childNodes.length) body.appendChild(row);
   }
   function renderRooms(body) {
     const roomsAll = ctrl.getRooms();
     const story = currentStory();
     const rooms = story ? roomsAll.map((r, i) => [r, i]).filter(([r]) => roomStory(r) === story) : roomsAll.map((r, i) => [r, i]);
-    renderFloorBar(body);
     body.appendChild(el('p', { id: 'editHint', text: canEdit() ? 'Click any room in 3D and drag to move it. Drag a highlighted edge handle to stretch length or width, or type a dimension here. The stretched room keeps the space if it overlaps a neighbor (only the overlapping part of that room is clipped). Stretch stays inside the existing house — the exterior shell does not move. Furniture, walls, floors, and ceilings update; doors and windows on a moved wall go with it or come out if they no longer fit. You can also turn stairs off, or select a staircase and delete it (Undo brings it back). Use Floor 1, Floor 2, or Whole home to switch layers.' : 'View only.' }));
     const list = el('div', { id: 'editList' });
     rooms.forEach(([r, i]) => {
@@ -965,8 +972,13 @@ export function mountPlanEditor(ctrl) {
       wrap.appendChild(el('h4', { text: g.name, class: 'floor-group-title' }));
       const grid = el('div', { class: 'floor-grid' });
       for (const f of FLOOR_LIST.filter((x) => x.group === g.id)) {
-        const b = el('button', { type: 'button', class: 'floor-card' + (selectedId === f.id ? ' on' : ''), title: f.note || f.name });
-        const sw = el('span', { class: 'floor-sw' }); sw.style.background = f.color || '#ddd';
+        const on = selectedId === f.id;
+        const b = el('button', { type: 'button', class: 'floor-card' + (on ? ' on' : ''), title: f.note || f.name });
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        const sw = el('span', { class: 'floor-sw', 'aria-hidden': 'true' });
+        const thumb = floorSwatchUrl(f.id);
+        if (thumb) sw.style.backgroundImage = 'url(' + thumb + ')';
+        sw.style.backgroundColor = f.color || '#c8b89a';
         b.append(sw, el('span', { class: 'floor-name', text: f.name }));
         b.onclick = () => onPick(f.id);
         grid.appendChild(b);
@@ -986,7 +998,6 @@ export function mountPlanEditor(ctrl) {
     const ok = canEdit();
     body.appendChild(el('p', { id: 'editHint', text: ok ? 'Pick a whole-house default, then override rooms. Baths, laundry, and mud rooms stay porcelain tile unless you change them. Wood, LVP, and laminate can run along width or depth.' : 'View only.' }));
     if (!ok) return;
-    renderFloorBar(body);
     body.appendChild(el('h3', { text: 'Whole-house default' }));
     body.appendChild(el('small', { text: 'Used in living areas, bedrooms, and halls. Wet rooms stay tile unless you override them below.' }));
     body.appendChild(floorCards(fin.floorDefault || '', (id) => {
@@ -1542,7 +1553,7 @@ function buildDrawer() {
     el('button', { type: 'button', 'data-tab': 'colors', text: 'Colors', title: 'Wall paint, doors, cabinets, tiles, fixture & hardware finishes' }),
     el('button', { type: 'button', 'data-tab': 'floors', text: 'Floors', title: 'Flooring type, wood species, stain, and plank direction' }),
   );
-  d.append(header, tabs, el('div', { id: 'editBody' }), el('div', { id: 'editStatus', text: '' }));
+  d.append(header, tabs, el('div', { id: 'editFloorBar' }), el('div', { id: 'editBody' }), el('div', { id: 'editStatus', text: '' }));
   return d;
 }
 

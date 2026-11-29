@@ -3405,14 +3405,91 @@ function buildModel(model, opts = {}) {
     // only where the neighbouring room is not already under this roof's footprint
     return wallAlong(!vx, v, s0, s1);
   };
-  for (const rf of M.roofs || []) {
-    if (rf.flat) { const m = new THREE.Mesh(boxRect(rf.x0, rf.y0, rf.x1, rf.y1, rf.h, rf.h + .8), new THREE.MeshStandardMaterial({ color: '#1d1e20', roughness: .7 })); m.castShadow = true; m.userData.flatRoof = true; roof.add(m); continue; }
+  // Lift only roof planes that sit on the second story. Porch sheds, garage
+  // roofs, and porch ends of a spanning cathedral gable stay at first-floor
+  // plate height. Never translate the whole roof group (that floated porch
+  // roofs and double-lifted later wall-top infill).
+  const roofLiftAmt = hasFloor2(M) ? (M.roofLift != null ? +M.roofLift : floor2Z(M)) : 0;
+  const isDownRoofRoom = (r) => {
+    if (!r) return false;
+    const o = r[7] || {}, typ = String(r[2] || ''), name = String(r[0] || '');
+    return !!(o.outside || typ === 'porch' || typ === 'terrace' || typ === 'garage'
+      || (typ === 'concrete' && /garage|drive/i.test(name))
+      || /porch|patio|deck|terrace|carport|garage|drive/i.test(name)
+      || isPorchLike(r));
+  };
+  const pointRoofLift = (x, y) => {
+    if (!roofLiftAmt) return 0;
+    const rooms = M.rooms || [];
+    const hit = (list) => list.find((r) => x >= r[3] && x <= r[5] && y >= r[4] && y <= r[6]);
+    const f2 = hit(roomsOnStory(rooms, 2));
+    if (f2 && !isDownRoofRoom(f2)) return roofLiftAmt;
+    const r1 = hit(roomsOnStory(rooms, 1)) || rooms.find((r) => roomStory(r) === 1 && x >= r[3] - 0.5 && x <= r[5] + 0.5 && y >= r[4] - 0.5 && y <= r[6] + 0.5);
+    if (!r1 || isDownRoofRoom(r1)) return 0;
+    return roofLiftAmt;
+  };
+  const splitRoofJobs = (rf) => {
+    const base = { ...rf };
+    if (!roofLiftAmt || rf.shed) return [{ ...base, _dy: 0 }];
+    if (rf.flat) return [{ ...base, _dy: pointRoofLift((rf.x0 + rf.x1) / 2, (rf.y0 + rf.y1) / 2) }];
+    const alongY = rf.along === 'y';
+    const t0 = alongY ? rf.y0 : rf.x0, t1 = alongY ? rf.y1 : rf.x1;
+    const midA = alongY ? (rf.x0 + rf.x1) / 2 : (rf.y0 + rf.y1) / 2;
+    const step = 1;
+    const samples = [];
+    for (let t = t0 + step * 0.5; t < t1; t += step) {
+      const x = alongY ? midA : t, y = alongY ? t : midA;
+      samples.push({ t, dy: pointRoofLift(x, y) });
+    }
+    if (!samples.length) return [{ ...base, _dy: pointRoofLift(alongY ? midA : (t0 + t1) / 2, alongY ? (t0 + t1) / 2 : midA) }];
+    const spans = [];
+    let cur = { a: t0, b: t0, dy: samples[0].dy };
+    for (const s of samples) {
+      if (s.dy === cur.dy) cur.b = s.t + step * 0.5;
+      else { spans.push(cur); cur = { a: cur.b, b: s.t + step * 0.5, dy: s.dy }; }
+    }
+    cur.b = t1;
+    spans.push(cur);
+    for (let i = 0; i < spans.length; ) {
+      if (spans[i].b - spans[i].a < 3 && spans.length > 1) {
+        if (i === 0) { spans[1].a = spans[0].a; spans.splice(0, 1); }
+        else { spans[i - 1].b = spans[i].b; spans.splice(i, 1); i--; }
+      } else i++;
+    }
+    if (spans.length === 1) return [{ ...base, _dy: spans[0].dy }];
+    return spans.map((s) => {
+      const sub = { ...base, _dy: s.dy };
+      if (alongY) { sub.y0 = s.a; sub.y1 = s.b; } else { sub.x0 = s.a; sub.x1 = s.b; }
+      const ends = Array.isArray(base.ends) ? base.ends.slice() : [null, null];
+      const atStart = s.a <= t0 + 0.08, atEnd = s.b >= t1 - 0.08;
+      sub.ends = [atStart ? ends[0] : (s.dy ? 'ext' : null), atEnd ? ends[1] : (s.dy ? 'ext' : null)];
+      const endOh = Array.isArray(base.endOh) ? base.endOh.slice() : [base.endOh ?? 0.8, base.endOh ?? 0.8];
+      if (!Array.isArray(base.endOh) && base.endOh == null) { /* keep defaults from builder */ }
+      else {
+        if (!atStart) endOh[0] = 0.08;
+        if (!atEnd) endOh[1] = 0.08;
+        sub.endOh = endOh;
+      }
+      if (!atStart || !atEnd) {
+        const eh = Array.isArray(sub.endOh) ? sub.endOh.slice() : [sub.endOh ?? 0.8, sub.endOh ?? 0.8];
+        if (!atStart) eh[0] = 0.08;
+        if (!atEnd) eh[1] = 0.08;
+        sub.endOh = eh;
+      }
+      return sub;
+    });
+  };
+  const roofJobs = [];
+  for (const rf of M.roofs || []) for (const job of splitRoofJobs(rf)) roofJobs.push(job);
+  for (const rf of roofJobs) {
+    const dy = rf._dy || 0;
+    if (rf.flat) { const m = new THREE.Mesh(boxRect(rf.x0, rf.y0, rf.x1, rf.y1, rf.h + dy, rf.h + .8 + dy), new THREE.MeshStandardMaterial({ color: '#1d1e20', roughness: .7 })); m.castShadow = true; m.userData.flatRoof = true; m.userData.roofSpec = rf; roof.add(m); continue; }
     if (rf.shed) { // single-slope roof: high edge at y0 (or x0 when along:'y'), low edge at y1 (x1)
       const ax = rf.along !== 'y', o = rf.oh ?? 0.8, span = ax ? rf.y1 - rf.y0 : rf.x1 - rf.x0, k = (rf.lo - rf.hi) / span;
       const oA0 = abutsRoom(rf, ax ? 'x0' : 'y0') ? IN_WALL : o, oA1 = abutsRoom(rf, ax ? 'x1' : 'y1') ? IN_WALL : o, oS1 = abutsRoom(rf, ax ? 'y1' : 'x1') ? IN_WALL : o;
-      const a0 = (ax ? rf.x0 : rf.y0) - oA0, a1 = (ax ? rf.x1 : rf.y1) + oA1, s0 = ax ? rf.y0 : rf.x0, s1 = (ax ? rf.y1 : rf.x1) + oS1, h1 = rf.lo + k * oS1;
+      const a0 = (ax ? rf.x0 : rf.y0) - oA0, a1 = (ax ? rf.x1 : rf.y1) + oA1, s0 = ax ? rf.y0 : rf.x0, s1 = (ax ? rf.y1 : rf.x1) + oS1, h1 = rf.lo + k * oS1 + dy;
       const V = (a, sv, h) => ax ? new THREE.Vector3(Wx(a), h, Wz(sv)) : new THREE.Vector3(Wx(sv), h, Wz(a));
-      const q = [V(a0, s0, rf.hi), V(a1, s0, rf.hi), V(a1, s1, h1), V(a0, s1, h1)], pos = [], uvs = [];
+      const q = [V(a0, s0, rf.hi + dy), V(a1, s0, rf.hi + dy), V(a1, s1, h1), V(a0, s1, h1)], pos = [], uvs = [];
       for (const [i, j, l] of [[0, 1, 2], [0, 2, 3]]) {
         let t = [q[i], q[j], q[l]];
         const n = new THREE.Vector3().subVectors(t[1], t[0]).cross(new THREE.Vector3().subVectors(t[2], t[0]));
@@ -3442,6 +3519,7 @@ function buildModel(model, opts = {}) {
       eaveA = Math.max(minE, eaveA);
       eaveB = Math.max(minE, eaveB);
     }
+    if (dy) { eaveA += dy; eaveB += dy; ridge += dy; }
     const P = (acr, alo, h) => along ? new THREE.Vector3(Wx(acr), h, Wz(alo)) : new THREE.Vector3(Wx(alo), h, Wz(acr));
     const pos = [], uvs = [];
     const tri = (p, q, r) => {
@@ -3461,7 +3539,7 @@ function buildModel(model, opts = {}) {
     const wa = along ? [rf.x0, rf.x1] : [rf.y0, rf.y1], wb = along ? [rf.y0, rf.y1] : [rf.x0, rf.x1];
     const rw = eaveW + ((wa[1] - wa[0]) / 2) * pitch;
     const ends = rf.ends || [mats.gable || 'ext', mats.gable || 'ext'];
-    const gableZ = aframe ? (rf.gableFloor ?? 0.05) : eaveW;
+    const gableZ = (aframe ? (rf.gableFloor ?? 0.05) : eaveW) + dy;
     const addGableMesh = (pts, em) => {
       const tg = new THREE.BufferGeometry();
       const flat = pts.flatMap(v => [v.x, v.y, v.z]);
@@ -3483,7 +3561,7 @@ function buildModel(model, opts = {}) {
       const midA = (wa[0] + wa[1]) / 2;
       const apex = P(midA, e, rw);
       const door = aframe && (rf.doorEnd === i || rf.doorEnd === (i === 0 ? 'start' : 'end') || (Array.isArray(rf.doorEnds) && rf.doorEnds.includes(i)));
-      const dw = rf.doorWidth ?? 3.2, dh = rf.doorHeight ?? 7.2;
+      const dw = rf.doorWidth ?? 3.2, dh = (rf.doorHeight ?? 7.2) + dy;
       const ds = midA - dw / 2, de = midA + dw / 2;
       const tris = [];
       if (door) {
@@ -3535,7 +3613,7 @@ function buildModel(model, opts = {}) {
       if (along) roof.add(kit.block(mid - 0.2, y0 - 0.15, mid + 0.2, y1 + 0.15, ridge - 0.45, ridge + 0.1, TIM));
       else roof.add(kit.block(y0 - 0.15, mid - 0.2, y1 + 0.15, mid + 0.2, ridge - 0.45, ridge + 0.1, TIM));
       // collar ties across the A at loft height — true horizontal timbers
-      const tieZ = rf.tieZ ?? Math.min(ridge - 3, Math.max(8.5, eaveW + wHalf * pitch * 0.45));
+      const tieZ = rf.tieZ != null ? rf.tieZ + dy : Math.min(ridge - 3, Math.max(8.5 + dy, eaveW + dy + wHalf * pitch * 0.45));
       const inset = Math.max(1.2, (tieZ - eaveW) / pitch * 0.15);
       const half = Math.max(3, (ridge - tieZ) / pitch - 0.2);
       const step = rf.rafterStep || 6;
@@ -3574,9 +3652,20 @@ function buildModel(model, opts = {}) {
     root.add(ceilings);
   }
 
-  if (hasFloor2(M) && roof) {
-    roof.position.y = M.roofLift != null ? +M.roofLift : floor2Z(M);
+  if (roof) {
     roof.userData.story = 'roof';
+    if (roofLiftAmt) {
+      roof.updateMatrixWorld(true);
+      for (const o of roof.children) {
+        if (o.userData.roofSpec || o.userData.specU || o.userData.flatRoof || o.userData.wallInfill) continue;
+        const box = new THREE.Box3().setFromObject(o);
+        if (box.isEmpty()) continue;
+        const px = (box.min.x + box.max.x) / 2 + CX;
+        const py = (box.min.z + box.max.z) / 2 + CZ;
+        const partDy = pointRoofLift(px, py);
+        if (partDy) { o.position.y += partDy; o.userData.roofLifted = true; }
+      }
+    }
   }
   // Engine-level wall-top closure: where a full-height wall stops at its plate but the roof rises above it (vaulted
   // rooms, cross gables, wings under a taller roof), fill the wall up to the roof underside so walk-through never
@@ -3685,6 +3774,13 @@ function buildModel(model, opts = {}) {
     obj.userData.roomName = name;
     obj.userData.level = (typeof roomLevelId === 'function') ? roomLevelId(r) : 'main';
     obj.userData.story = roomStory(r);
+    obj.userData.lx = lx;
+    obj.userData.ly = ly;
+    obj.userData.baseY = obj.position.y;
+    obj.userData.area = Math.abs((c - a) * (d - b));
+    obj.userData.minor = !!minor;
+    obj.userData.roomW = Math.abs(c - a);
+    obj.userData.roomD = Math.abs(d - b);
     labels.add(obj);
   }
   setLabels(labelsOn);
@@ -3804,7 +3900,7 @@ function setRoof(v) {
   if (v && cutOn) setCut(false);
   if (typeof applyViewMode === 'function') applyViewMode();
 }
-function setLabels(v) { labelsOn = v; if (labels) { labels.visible = v; labels.children.forEach(o => { o.visible = v; }); } setBtn('bLabels', v); if (typeof applyViewMode === 'function') applyViewMode(); }
+function setLabels(v) { labelsOn = v; if (labels) { labels.visible = v; labels.children.forEach(o => { o.visible = v; o.userData.suppressed = false; }); } setBtn('bLabels', v); if (typeof applyViewMode === 'function') applyViewMode(); }
 function buildWallPicks(WS, H) {
   if (!wallPickMat) wallPickMat = new THREE.MeshBasicMaterial({
     transparent: true, opacity: 0, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
@@ -4956,16 +5052,7 @@ function loop() {
   if (labelsOn && labels) for (const o of labels.children) {
     const wp = o.getWorldPosition(new THREE.Vector3());
     const near = mode !== 'walk' || Math.hypot(wp.x - camera.position.x, wp.z - camera.position.z) < 16;
-    let layer = true;
-    if (hasFloor2(M)) {
-      const st = o.userData && o.userData.story;
-      if (currentLevel === 'floor1') layer = st !== 2;
-      else if (currentLevel === 'floor2') layer = st === 2;
-    } else if (currentLevel && currentLevel !== 'main' && currentLevel !== 'whole') {
-      const lv = o.userData && o.userData.level;
-      layer = !lv || lv === currentLevel;
-    }
-    o.visible = near && layer;
+    o.visible = near && !o.userData.suppressed && labelLayerVisible(o);
   }
   if (fires.length) {
     const t = performance.now() / 1000;
@@ -5457,6 +5544,69 @@ function buildInteriorLights() {
   const fill = new THREE.AmbientLight('#fff6ea', 0.07);
   interiorLights.add(fill);
 }
+
+function labelLayerVisible(o) {
+  if (!labelsOn) return false;
+  const st = o.userData && o.userData.story;
+  const lv = o.userData && o.userData.level;
+  if (hasFloor2(M)) {
+    if (currentLevel === 'floor1') return st !== 2;
+    if (currentLevel === 'floor2') return st === 2;
+    return true; // whole home: both stories, decluttered per story
+  }
+  if (currentLevel && currentLevel !== 'main' && currentLevel !== 'whole') return !lv || lv === currentLevel;
+  return true;
+}
+
+/** Collision-aware room labels: nudge, then hide the smaller label if they still overlap.
+ *  Floor 2 view shows only Floor 2 names; stories are decluttered independently. */
+function layoutRoomLabels() {
+  if (!labels) return;
+  const byStory = new Map();
+  for (const o of labels.children) {
+    const layer = labelLayerVisible(o);
+    o.userData.suppressed = false;
+    if (!layer) { o.visible = false; continue; }
+    const st = o.userData.story == null ? 1 : o.userData.story;
+    if (!byStory.has(st)) byStory.set(st, []);
+    byStory.get(st).push(o);
+    const lx = o.userData.lx, ly = o.userData.ly;
+    if (lx != null && ly != null) o.position.set(Wx(lx), o.userData.baseY != null ? o.userData.baseY : o.position.y, Wz(ly));
+  }
+  const overlaps = (ax, ay, aw, ad, bx, by, bw, bd) => Math.abs(ax - bx) < (aw + bw) / 2 && Math.abs(ay - by) < (ad + bd) / 2;
+  const labW = (o) => Math.max(4.2, String(o.userData.roomName || '').length * 0.52 + 1.2);
+  const labD = (o) => (o.userData.minor ? 1.8 : 2.8);
+  for (const group of byStory.values()) {
+    group.sort((a, b) => {
+      const sa = a.userData.minor ? -1 : 0, sb = b.userData.minor ? -1 : 0;
+      return (b.userData.area || 0) + sb * 100 - ((a.userData.area || 0) + sa * 100);
+    });
+    const placed = [];
+    const nudges = [[0, 0], [0, -1.8], [0, 1.8], [-2.2, 0], [2.2, 0], [-2.2, -1.8], [2.2, -1.8], [0, 3.0], [0, -3.0], [-3.2, 1.2], [3.2, 1.2]];
+    for (const o of group) {
+      const baseX = o.userData.lx, baseY = o.userData.ly;
+      const w = labW(o), d = labD(o);
+      const rw = o.userData.roomW || 20, rd = o.userData.roomD || 20;
+      let ok = false;
+      for (const [dx, dy] of nudges) {
+        const x = baseX + dx, y = baseY + dy;
+        if (Math.abs(dx) > rw * 0.45 || Math.abs(dy) > rd * 0.45) continue;
+        if (placed.some((p) => overlaps(x, y, w, d, p.x, p.y, p.w, p.d))) continue;
+        o.position.set(Wx(x), o.userData.baseY != null ? o.userData.baseY : o.position.y, Wz(y));
+        placed.push({ x, y, w, d });
+        o.visible = true;
+        o.userData.suppressed = false;
+        ok = true;
+        break;
+      }
+      if (!ok) {
+        o.visible = false;
+        o.userData.suppressed = true;
+      }
+    }
+  }
+}
+
 function applyViewMode() {
   if (!root) return;
   const two = hasFloor2(M);
@@ -5498,17 +5648,7 @@ function applyViewMode() {
   if (typeof winsGroup !== 'undefined') applyObj(winsGroup);
   applyObj(roof, 'roof');
   applyObj(interiorLights);
-  if (labels) {
-    for (const o of labels.children) {
-      const st = o.userData.story;
-      const lv = o.userData.level;
-      if (!labelsOn) { o.visible = false; continue; }
-      if (modeV === 'whole') o.visible = true;
-      else if (modeV === 'floor1') o.visible = st !== 2;
-      else if (modeV === 'floor2') o.visible = st === 2;
-      else o.visible = !lv || lv === currentLevel;
-    }
-  }
+  if (labels) layoutRoomLabels();
   if (roof && two && modeV === 'floor1') roof.visible = false;
   else if (roof && typeof roofOn !== 'undefined') roof.visible = !!roofOn && (modeV !== 'floor1' || !two);
 }
