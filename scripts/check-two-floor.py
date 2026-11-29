@@ -122,24 +122,25 @@ def main():
             print("OK    flooring picker")
 
         walk = pg.evaluate("""() => {
-          const beforeY = window.app.camera.position.y;
+          window.app.setLevel('floor1');
           window.app.setMode && window.app.setMode('walk', true);
-          const pos = window.app.getWalkPos();
-          const y = window.app.camera.position.y;
-          // take a few steps forward
-          if (window.app.setWalkStick) {
-            window.app.setWalkStick(0, -1);
-          }
-          return { beforeY, y, pos, eye: y };
+          const y1 = window.app.camera.position.y;
+          window.app.setLevel('floor2');
+          const y2 = window.app.camera.position.y;
+          const z2 = window.app.floor2Z();
+          if (window.app.setWalkStick) window.app.setWalkStick(0, -1);
+          return { y1, y2, z2, pos: window.app.getWalkPos() };
         }""")
         print("WALK ", walk)
-        # eye at ~5.33 on floor 1
-        y = walk.get("y") or 0
-        if y < 4.5 or y > 7.5:
-            print("FAIL  walk eye height unexpected:", y)
+        y1, y2, z2 = walk.get("y1") or 0, walk.get("y2") or 0, walk.get("z2") or 9.75
+        if y1 < 4.8 or y1 > 6.0:
+            print("FAIL  floor 1 walk eye height unexpected:", y1)
+            fails += 1
+        elif abs(y2 - (z2 + 5.333)) > 0.4:
+            print("FAIL  floor 2 walk eye height unexpected:", y2, "expected", z2 + 5.333)
             fails += 1
         else:
-            print("OK    walk eye height", round(y, 3))
+            print("OK    walk eye height floor1", round(y1, 3), "floor2", round(y2, 3))
 
         pg.wait_for_timeout(400)
         if window_errors_fatal(errs):

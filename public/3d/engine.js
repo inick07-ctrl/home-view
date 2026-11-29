@@ -1016,6 +1016,7 @@ function rebuildPlan() {
   try { dispatchEvent(new CustomEvent('peakstead-plan-changed')); } catch {}
 }
 let floorCtx = null, floorGroup = null, floorSig = '';
+let interiorLights = null;
 function isStairItem(it) {
   return !!(it && ITEM_CATALOG[it.type] && ITEM_CATALOG[it.type].stair);
 }
@@ -3762,6 +3763,10 @@ function setMode(m, instant = false) {
     const s = M.walkStart || [CX, CZ + BH / 2 + 5, 0];
     const w = xfHouse(Wx(s[0]), Wz(s[1]), hp.x, hp.z, hp.yaw);
     player.set(w[0], w[1]); yaw = (s[2] || 0) - THREE.MathUtils.degToRad(hp.yaw); pitch = -0.05;
+    if (currentLevel === 'floor2') walkFloorZ = hasFloor2(M) ? floor2Z(M) : 0;
+    else if (currentLevel === 'floor1' || currentLevel === 'whole' || currentLevel === 'main') walkFloorZ = 0;
+    camera.position.set(player.x, EYE + walkFloorZ, player.y);
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
     $('cross').style.display = 'block';
     if (isTouch) { const padEl = $('pad'); if (padEl) padEl.style.display = $('joystick') ? 'none' : 'grid'; } else if ($('walkmsg')) $('walkmsg').style.display = 'block';
     walkAudio.enterWalk();
@@ -5406,7 +5411,6 @@ function listLevels() {
   const labels = { lower: 'Lower', main: 'Main', upper: 'Upper / Loft' };
   return order.filter((id) => seen.has(id)).map((id) => ({ id, label: labels[id] }));
 }
-let interiorLights = null;
 function buildInteriorLights() {
   if (interiorLights && interiorLights.parent) interiorLights.parent.remove(interiorLights);
   interiorLights = new THREE.Group(); interiorLights.name = 'interiorLights';
