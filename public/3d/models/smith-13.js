@@ -478,7 +478,7 @@ export function closeToHome(opts = {}) {
     skinX(-0.41, YEX - 0.5, YGS + 0.5, -0.3, GH, westHoles, 'board');
     skinY(YEX - 0.41, -0.5, XG1 + 0.5, -0.3, GH, k.openingsOnY ? k.openingsOnY(YEX) : [[4, 9, 3, 7], [17, 22, 3, 7]], 'board', -1);
     skinY(YGS + 0.41, -0.5, XG1 + 0.5, 2.9, GH, k.openingsOnY ? k.openingsOnY(YGS) : [[7.5, 11, 3.5, 7], [15, 18.5, 3.5, 7]], 'board', 1);
-    skinY(YGS + 0.41, -0.5, XG1 + 0.5, -0.3, 2.9, [], 'ledgestone', 1);
+    skinY(YGS + 0.41, -0.5, XG1 + 0.5, -0.3, 2.9, k.openingsOnY ? k.openingsOnY(YGS) : [], 'ledgestone', 1);
     box(CAP, -0.55, YGS + 0.4, XG1 + 0.55, YGS + 0.66, 2.85, 3.0);
     // east face of the garage block toward the west porch
     blk(XG1 + 0.41, YEX - 0.5, XG1 + 0.51, 13.5, -0.3, GH, 'board');
@@ -490,7 +490,7 @@ export function closeToHome(opts = {}) {
     blk(XG1 + 0.41, YLS - 0.4, XG1 + 0.51, YGS + 0.5, -0.3, GH, 'board');
     } else {
       skinX(-0.41, YEX - 0.5, YGS + 0.5, -0.3, 2.85, westHoles, 'ledgestone');
-      skinY(YGS + 0.41, -0.5, XG1 + 0.5, -0.3, 2.9, [], 'ledgestone', 1);
+      skinY(YGS + 0.41, -0.5, XG1 + 0.5, -0.3, 2.9, k.openingsOnY ? k.openingsOnY(YGS) : [], 'ledgestone', 1);
       box(CAP, -0.55, YGS + 0.4, XG1 + 0.55, YGS + 0.66, 2.85, 3.0);
       skinY(YEX - 0.41, -0.5, XG1 + 0.5, -0.3, 2.85, [], 'ledgestone', -1);
     }
@@ -511,7 +511,8 @@ export function closeToHome(opts = {}) {
     wain(YLS + 0.41, XG1 + 0.4, XW + 0.4);
 
     // ------------------------------------------------------------ black window frames (both faces) + exterior door casings
-    for (const [x0, y0, x1, y1, sill, head, horiz] of EXT_WIN) {
+    // Live frames come from the engine so added/moved/resized windows match stock units.
+    for (const [x0, y0, x1, y1, sill, head, horiz] of (k.liveWindowFrames ? [] : EXT_WIN)) {
       const f = 0.16, dp = 0.06;
       for (const side of [-1, 1]) {
         const off = side * 0.42;

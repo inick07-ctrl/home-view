@@ -908,6 +908,7 @@ export function mountPlanEditor(ctrl) {
     wF.ftI.onchange = wF.inI.onchange = hF.ftI.onchange = hF.inI.onchange = sF.ftI.onchange = sF.inI.onchange = apply;
     wrap.append(el('label', { text: 'Width' }), wF.wrap, el('label', { text: 'Height' }), hF.wrap, el('label', { text: 'Sill height' }), sF.wrap);
     wrap.appendChild(el('p', { class: 'muted', text: 'Drag the window along the wall in the 3D view to move it.' }));
+    const acts = el('div', { class: 'row' });
     const del = el('button', { type: 'button', class: 'danger', id: 'removeWindowBtn', text: 'Delete window' });
     del.onclick = () => {
       pushUndo();
@@ -918,7 +919,8 @@ export function mountPlanEditor(ctrl) {
       winNote = '';
       persist(); render();
     };
-    wrap.appendChild(del);
+    acts.appendChild(del);
+    wrap.appendChild(acts);
     body.appendChild(wrap);
   }
   function applyWinSize(index, opts) {

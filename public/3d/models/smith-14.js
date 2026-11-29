@@ -421,7 +421,7 @@ export default {
     wain(YBTH + 0.41, XBW - 0.4, XB3);
     wain(YB2S + 0.41, X0 - 0.4, XBW);
     // garage front: stone to the window heads under a metal shed awning (as rendered)
-    skinY(YGS + 0.41, XK - 0.4, XG + 0.4, -0.4, 8.2, [[104, 107, 3.5, 8], [109.6, 112.6, 3.5, 8], [115.2, 118.2, 3.5, 8]], 'ledgestone', 1);
+    skinY(YGS + 0.41, XK - 0.4, XG + 0.4, -0.4, 8.2, k.openingsOnY ? k.openingsOnY(YGS) : [[104, 107, 3.5, 8], [109.6, 112.6, 3.5, 8], [115.2, 118.2, 3.5, 8]], 'ledgestone', 1);
     box(CAP, XK - 0.45, YGS + 0.4, XG + 0.45, YGS + 0.66, 8.2, 8.35);
     { const T = k.THREE; const g = new T.BoxGeometry(17.5, 0.18, 3.4); g.rotateX(0.32); g.translate(k.W(111.2), 9.05, k.Z(YGS + 2.0)); const m = k.block(0, 0, 0.05, 0.05, 0, 0.05, '#2b2d30', { keep: true }); if (m) { m.geometry.dispose(); m.geometry = g; } }
     for (const x of [102.6, 119.8]) slopeY(BLACK, x, YGS + 0.45, 7.6, YGS + 3.1, 8.6, 0.16, 0.16, false);
@@ -436,7 +436,7 @@ export default {
     }
 
     // ------------------------------------------------------------ black window frames (both faces)
-    for (const [x0, y0, x1, y1, sill, head, horiz] of EXT_WIN) {
+    for (const [x0, y0, x1, y1, sill, head, horiz] of (k.liveWindowFrames ? [] : EXT_WIN)) {
       const f = 0.16, dp = 0.06;
       for (const side of [-1, 1]) {
         const off = side * 0.42;

@@ -891,16 +891,18 @@ function applyEnglishCountry(kit, st, H, WS) {
     const x0 = w[0], y0 = w[1], x1 = w[2], y1 = w[3], sill = w[4] ?? 3, head = w[5] ?? 7;
     const vert = (x1 - x0) < (y1 - y0);
     const t = 0.12;
-    if (vert) {
-      kit.block(x0 - t, y0, x1 + t, y0 + t, sill - t, head + t, frame);
-      kit.block(x0 - t, y1 - t, x1 + t, y1, sill - t, head + t, frame);
-      kit.block(x0 - t, y0, x1 + t, y1, sill - t, sill + t, frame);
-      kit.block(x0 - t, y0, x1 + t, y1, head - t, head + t, frame);
-    } else {
-      kit.block(x0, y0 - t, x0 + t, y1 + t, sill - t, head + t, frame);
-      kit.block(x1 - t, y0 - t, x1, y1 + t, sill - t, head + t, frame);
-      kit.block(x0, y0 - t, x1, y1 + t, sill - t, sill + t, frame);
-      kit.block(x0, y0 - t, x1, y1 + t, head - t, head + t, frame);
+    if (!kit.liveWindowFrames) {
+      if (vert) {
+        kit.block(x0 - t, y0, x1 + t, y0 + t, sill - t, head + t, frame);
+        kit.block(x0 - t, y1 - t, x1 + t, y1, sill - t, head + t, frame);
+        kit.block(x0 - t, y0, x1 + t, y1, sill - t, sill + t, frame);
+        kit.block(x0 - t, y0, x1 + t, y1, head - t, head + t, frame);
+      } else {
+        kit.block(x0, y0 - t, x0 + t, y1 + t, sill - t, head + t, frame);
+        kit.block(x1 - t, y0 - t, x1, y1 + t, sill - t, head + t, frame);
+        kit.block(x0, y0 - t, x1, y1 + t, sill - t, sill + t, frame);
+        kit.block(x0, y0 - t, x1, y1 + t, head - t, head + t, frame);
+      }
     }
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, ch = (sill + head) / 2;
     let lx = cx, ly = cy;
@@ -1337,10 +1339,35 @@ function highlightSel(sel) {
   } else if (sel.kind === 'window') {
     const w = (M.walls.win || [])[sel.index];
     if (!w) return;
-    const t = 0.22;
     const sill = (w[4] ?? 3), head = (w[5] ?? 7);
     const z0 = wallZ(w, M);
-    addBox(w[0] - t, w[1] - t, w[2] + t, w[3] + t, z0 + sill - 0.08, z0 + head + 0.08);
+    // Thin exterior-only outline so selection does not read as a thick gold casing.
+    const edge = 0.045, out = 0.08, depth = 0.05;
+    const x0 = Math.min(w[0], w[2]), x1 = Math.max(w[0], w[2]);
+    const y0 = Math.min(w[1], w[3]), y1 = Math.max(w[1], w[3]);
+    const h0 = z0 + sill, h1 = z0 + head;
+    const horiz = Math.abs(w[2] - w[0]) >= Math.abs(w[3] - w[1]);
+    if (horiz) {
+      const mid = (y0 + y1) / 2;
+      for (const side of [-1, 1]) {
+        const p = mid + side * (Math.abs(y1 - y0) / 2 + out);
+        const a = Math.min(p, p + side * depth), b = Math.max(p, p + side * depth);
+        addBox(x0 - out, a, x0 - out + edge, b, h0 - out, h1 + out, hlEdge);
+        addBox(x1 + out - edge, a, x1 + out, b, h0 - out, h1 + out, hlEdge);
+        addBox(x0 - out, a, x1 + out, b, h0 - out, h0 - out + edge, hlEdge);
+        addBox(x0 - out, a, x1 + out, b, h1 + out - edge, h1 + out, hlEdge);
+      }
+    } else {
+      const mid = (x0 + x1) / 2;
+      for (const side of [-1, 1]) {
+        const p = mid + side * (Math.abs(x1 - x0) / 2 + out);
+        const a = Math.min(p, p + side * depth), b = Math.max(p, p + side * depth);
+        addBox(a, y0 - out, b, y0 - out + edge, h0 - out, h1 + out, hlEdge);
+        addBox(a, y1 + out - edge, b, y1 + out, h0 - out, h1 + out, hlEdge);
+        addBox(a, y0 - out, b, y1 + out, h0 - out, h0 - out + edge, hlEdge);
+        addBox(a, y0 - out, b, y1 + out, h1 + out - edge, h1 + out, hlEdge);
+      }
+    }
   } else if (sel.kind === 'box') {
     addBox(sel.x0, sel.y0, sel.x1, sel.y1, sel.h0 ?? 0, sel.h1 ?? 4, sel.mat === 'edge' ? hlEdge : hlMat);
   }
@@ -3263,6 +3290,7 @@ function buildModel(model, opts = {}) {
 
   const extMat = mats.extTex ? MAT[mats.extTex] : new THREE.MeshStandardMaterial({ color: mats.ext || '#ece5d8', roughness: .9 });
   const intMat = (st.intWalls && MAT[st.intWalls]) ? MAT[st.intWalls] : new THREE.MeshStandardMaterial({ color: mats.int || '#f8f6f1', roughness: .95 });
+  const winFrameMat = new THREE.MeshStandardMaterial({ color: mats.winFrame || '#1c1d1f', roughness: .5, metalness: .15 });
 
   // slabs + floors (built by buildFloors() once the items are known: stairs going down cut a floor opening)
   floorCtx = { st };
@@ -3301,6 +3329,27 @@ function buildModel(model, opts = {}) {
     else { skin = skinOnA ? [rr[0], rr[1], rr[0] + sk, rr[3]] : [rr[2] - sk, rr[1], rr[2], rr[3]]; core = skinOnA ? [rr[0] + sk, rr[1], rr[2], rr[3]] : [rr[0], rr[1], rr[2] - sk, rr[3]]; }
     out.ext.push(boxRect(...skin, h0, h1, 4)); out.int.push(boxRect(...core, h0, h1));
   }
+  function addWindowReturns(r, out, z0 = 0) {
+    // Line the opening throat so jambs/sill/head are the dark frame, not the wall finish.
+    const sill = z0 + (typeof r[4] === 'number' ? r[4] : 3);
+    const head = z0 + (typeof r[5] === 'number' ? r[5] : 7);
+    if (head - sill < 0.8) return;
+    const horiz = (r[2] - r[0]) >= (r[3] - r[1]);
+    // Inset off the wall-end so the dark liner sits in front of the beige/whiteBoard
+    // jamb (avoids z-fighting that let the wall finish show as a thick gold frame).
+    const inset = 0.02, cap = 0.18;
+    if (horiz) {
+      out.frame.push(boxRect(r[0] + inset, r[1], r[0] + inset + cap, r[3], sill, head));
+      out.frame.push(boxRect(r[2] - inset - cap, r[1], r[2] - inset, r[3], sill, head));
+      out.frame.push(boxRect(r[0], r[1], r[2], r[3], sill + inset, sill + inset + cap));
+      out.frame.push(boxRect(r[0], r[1], r[2], r[3], head - inset - cap, head - inset));
+    } else {
+      out.frame.push(boxRect(r[0], r[1] + inset, r[2], r[1] + inset + cap, sill, head));
+      out.frame.push(boxRect(r[0], r[3] - inset - cap, r[2], r[3] - inset, sill, head));
+      out.frame.push(boxRect(r[0], r[1], r[2], r[3], sill + inset, sill + inset + cap));
+      out.frame.push(boxRect(r[0], r[1], r[2], r[3], head - inset - cap, head - inset));
+    }
+  }
   function addDoorReturns(r, wallH, out, z0 = 0) {
     // Flush wall-end caps at each jamb, in the wall's own finish — no trim, no frame.
     const top = z0 + doorOpeningTop(r, wallH);
@@ -3320,7 +3369,7 @@ function buildModel(model, opts = {}) {
     for (const story of stories) {
       const z0 = story === 2 ? floor2Z(M) : 0;
       const Hs = storyHeight(M);
-      const out = { ext: [], int: [], glass: [] };
+      const out = { ext: [], int: [], glass: [], frame: [] };
       const top = (h) => z0 + (cut ? Math.min(4, h) : h);
       const extList = segsOnStory(WS.ext, story);
       const intList = segsOnStory(WS.int, story);
@@ -3336,6 +3385,7 @@ function buildModel(model, opts = {}) {
         const vert = (r[2] - r[0]) < (r[3] - r[1]);
         const g = vert ? [(r[0] + r[2]) / 2 - .05, r[1], (r[0] + r[2]) / 2 + .05, r[3]] : [r[0], (r[1] + r[3]) / 2 - .05, r[2], (r[1] + r[3]) / 2 + .05];
         if (T > z0 + sill) out.glass.push(boxRect(...g, z0 + sill, Math.min(z0 + head, T)));
+        if (T > z0 + sill) addWindowReturns(r, out, z0);
       }
       if (!cut) for (const r of segsOnStory(WS.door, story)) {
         if (doorOpts(r).noLeaf) { if (openingHasHost(r, WS)) addDoorReturns(r, Hs, out, z0); continue; }
@@ -3343,7 +3393,7 @@ function buildModel(model, opts = {}) {
         if (h > tp + 0.05) { if (r[6]) skinSplit(r, z0 + tp, z0 + h, out); else out.int.push(boxRect(r[0], r[1], r[2], r[3], z0 + tp, z0 + h)); }
       }
       const sub = new THREE.Group(); sub.userData.story = story;
-      for (const [g, m, cs, tag] of [[out.ext, extMat, true, 'extWalls'], [out.int, intMat, true, 'intWalls'], [out.glass, MAT.glass, false, 'winGlass']]) {
+      for (const [g, m, cs, tag] of [[out.ext, extMat, true, 'extWalls'], [out.int, intMat, true, 'intWalls'], [out.frame, winFrameMat, true, 'winFrame'], [out.glass, MAT.glass, false, 'winGlass']]) {
         const ms = mesh(g, m, cs); if (ms) { ms.userData[tag] = true; ms.userData.story = story; sub.add(ms); }
       }
       grp.add(sub);
@@ -3414,13 +3464,19 @@ function buildModel(model, opts = {}) {
     block(a, b, c, d, h0, h1, color, o = {}) {
       const thin = !!(o && o.overlay) || Math.min(Math.abs(c - a), Math.abs(d - b)) <= 0.22;
       const mat = thin ? withOffset(getMat(color, o)) : getMat(color, o);
-      const m = new THREE.Mesh(boxRect(a, b, c, d, h0, h1, MAT[color] ? TEXSCALE[color] : 0), mat);
-      m.castShadow = m.receiveShadow = true;
-      if (m.userData.story == null) m.userData.story = (hasFloor2(M) && ((h0 + h1) / 2) >= floor2Z(M) - 1) ? 2 : 1;
-      furn.add(m);
-      if (o.solid) solids.push([Wx(a), Wz(b), Wx(c), Wz(d), h0, h1]);
-      if (o.roof) m.userData.roofPart = true; // shown/hidden with the Roof toggle (gable timbers, chimneys, vault beams)
-      return m;
+      const parts = (o && o.noClip) ? [[a, b, c, d, h0, h1]] : clipLowBarrierToOpenings(a, b, c, d, h0, h1);
+      let last = null;
+      for (const p of parts) {
+        if (Math.min(Math.abs(p[2] - p[0]), Math.abs(p[3] - p[1])) < 0.02 || (p[5] - p[4]) < 0.02) continue;
+        const m = new THREE.Mesh(boxRect(p[0], p[1], p[2], p[3], p[4], p[5], MAT[color] ? TEXSCALE[color] : 0), mat);
+        m.castShadow = m.receiveShadow = true;
+        if (m.userData.story == null) m.userData.story = (hasFloor2(M) && ((p[4] + p[5]) / 2) >= floor2Z(M) - 1) ? 2 : 1;
+        furn.add(m);
+        if (o.solid) solids.push([Wx(p[0]), Wz(p[1]), Wx(p[2]), Wz(p[3]), p[4], p[5]]);
+        if (o.roof) m.userData.roofPart = true;
+        last = m;
+      }
+      return last;
     },
     plane(a, b, c, d, type) { const m = new THREE.Mesh(planeRect(a, b, c, d, -0.55, TEXSCALE[type] || 6), MAT[type]); m.receiveShadow = true; furn.add(m); },
     water(a, b, c, d) {
@@ -3652,7 +3708,7 @@ function buildModel(model, opts = {}) {
         return;
       }
       if (inDeleted(cx, cy)) return new THREE.Group();
-      if (!(opts && opts.solid)) {
+      if (!(opts && (opts.solid || opts.noClip))) {
         const parts = clipThinBlockToOpenings(a, b, c, d, z0, z1);
         if (!parts.length) return new THREE.Group();
         if (parts.length > 1 || parts[0][0] !== Math.min(a, c) || parts[0][1] !== Math.min(b, d) || parts[0][2] !== Math.max(a, c) || parts[0][3] !== Math.max(b, d) || parts[0][4] !== z0 || parts[0][5] !== z1) {
@@ -3720,6 +3776,7 @@ function buildModel(model, opts = {}) {
     }
     return out;
   }
+  kit.liveWindowFrames = true;
   if (typeof M.furnish === 'function') M.furnish(kit);
   else if (Array.isArray(M.furnish)) { // JSON models: a list of [method, ...args] calls on the kit
     for (const op of M.furnish) {
@@ -3729,8 +3786,10 @@ function buildModel(model, opts = {}) {
     }
   }
   addPorchPosts(kit, M);
+  kit.liveWindowFrames = true;
   if (currentStyle === 'english-country') applyEnglishCountry(kit, st, H, WS);
   else if (st.daylight) applyStyleDaylight(kit, st, H, WS);
+  buildLiveWindowFrames(kit, WS, st);
   // Convert leftover wall-counter slabs into detailed items, then auto-furnish (or restore saved items).
   const fromCounters = [];
   for (const c of (WS.counter || [])) {
@@ -4680,9 +4739,11 @@ function railOpeningBoxes() {
   }
   for (const r of (M?.walls?.win || [])) {
     const sill = r[4] ?? 3;
-    if (sill > 2.4) continue; // only sidelights / floor-length openings
     const top = r[5] ?? 8;
-    add(r, 0.25, -1, top + 0.04);
+    // Floor-length / sidelight openings punch from the ground; typical windows
+    // still cut wainscot, cap rails, and cladding that sit in the glass band.
+    if (sill > 2.4) add(r, 0.35, sill - 0.2, top + 0.04);
+    else add(r, 0.25, -1, top + 0.04);
   }
   for (const s of (railGaps || [])) out.push(s);
   return out;
@@ -4848,6 +4909,56 @@ function makeSash(w, h, fm) {
   doorPart(g, t, h, 0.08, fm, -w / 2 + t / 2, h / 2, 0); doorPart(g, t, h, 0.08, fm, w / 2 - t / 2, h / 2, 0);
   const gm = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, w - 2 * t), Math.max(0.05, h - 2 * t), 0.02), MAT.glass); gm.position.set(0, h / 2, 0); g.add(gm);
   return g;
+}
+function buildLiveWindowFrames(kit, WS, st) {
+  if (!kit || !WS) return;
+  const col = (st && st.frame) || (M && M.materials && M.materials.winFrame) || '#1c1d1f';
+  const f = 0.16, dp = 0.06, standOff = 0.42;
+  for (const w of (WS.win || [])) {
+    const x0 = Math.min(w[0], w[2]), x1 = Math.max(w[0], w[2]);
+    const y0 = Math.min(w[1], w[3]), y1 = Math.max(w[1], w[3]);
+    const horiz = (x1 - x0) >= (y1 - y0);
+    const sill = (typeof w[4] === 'number' ? w[4] : 3);
+    const head = (typeof w[5] === 'number' ? w[5] : 7);
+    if (head - sill < 0.8 || Math.max(x1 - x0, y1 - y0) < 0.8) continue;
+    const z0 = wallZ(w, M);
+    const mid = horiz ? (y0 + y1) / 2 : (x0 + x1) / 2;
+    const along0 = horiz ? x0 : y0, along1 = horiz ? x1 : y1;
+    const n = Math.max(1, Math.round((along1 - along0) / 2.6));
+    const midRail = (head - sill) > 4.5;
+    const opts = { noClip: true };
+    for (const side of [-1, 1]) {
+      const p = mid + side * standOff;
+      const a = Math.min(p, p + side * dp), b = Math.max(p, p + side * dp);
+      if (horiz) {
+        kit.block(along0, a, along1, b, z0 + sill, z0 + sill + f, col, opts);
+        kit.block(along0, a, along1, b, z0 + head - f, z0 + head, col, opts);
+        kit.block(along0, a, along0 + f, b, z0 + sill, z0 + head, col, opts);
+        kit.block(along1 - f, a, along1, b, z0 + sill, z0 + head, col, opts);
+        for (let i = 1; i < n; i++) {
+          const x = along0 + (i * (along1 - along0)) / n;
+          kit.block(x - 0.05, a, x + 0.05, b, z0 + sill, z0 + head, col, opts);
+        }
+        if (midRail) {
+          const mz = z0 + sill + (head - sill) * 0.62;
+          kit.block(along0, a, along1, b, mz - 0.05, mz + 0.05, col, opts);
+        }
+      } else {
+        kit.block(a, along0, b, along1, z0 + sill, z0 + sill + f, col, opts);
+        kit.block(a, along0, b, along1, z0 + head - f, z0 + head, col, opts);
+        kit.block(a, along0, b, along0 + f, z0 + sill, z0 + head, col, opts);
+        kit.block(a, along1 - f, b, along1, z0 + sill, z0 + head, col, opts);
+        for (let i = 1; i < n; i++) {
+          const y = along0 + (i * (along1 - along0)) / n;
+          kit.block(a, y - 0.05, b, y + 0.05, z0 + sill, z0 + head, col, opts);
+        }
+        if (midRail) {
+          const mz = z0 + sill + (head - sill) * 0.62;
+          kit.block(a, along0, b, along1, mz - 0.05, mz + 0.05, col, opts);
+        }
+      }
+    }
+  }
 }
 function buildWindows(WS) {
   if (winsGroup && winsGroup.parent) winsGroup.parent.remove(winsGroup);
